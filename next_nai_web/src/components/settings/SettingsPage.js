@@ -430,7 +430,7 @@ export default function SettingsPage({ pages = [], active = true, sectionRequest
         {section === 'about' ? <Stack spacing={1} sx={{ maxWidth: 1080, mx: 'auto' }}>
           <Typography variant="h6">NovelAI Local</Typography>
           {appVersion && <Typography>{locale === 'zh-CN' ? '版本' : 'Version'} {appVersion}</Typography>}
-          <Button component="a" href="https://github.com/Larissafro/novelai_local_web" sx={{ alignSelf: 'flex-start' }}>
+          <Button component="a" href="https://github.com/YILING0013/novelai_local_web" sx={{ alignSelf: 'flex-start' }}>
             {locale === 'zh-CN' ? '开源仓库' : 'Source repository'}
           </Button>
         </Stack> : section === 'desktop' ? desktopPreferences : (

@@ -38,4 +38,4 @@ Remove-Item Env:NOVELAI_UNIT_TEST_MANIFEST
 .\scripts\publish-desktop.ps1 -NotesFile (Read-Host '同一份更新日志路径') -Publish
 ```
 
-桌面更新读取 [latest.json](https://github.com/Larissafro/novelai_local_web/releases/latest/download/latest.json)。Tauri 用更新签名校验安装包，Windows 发布者认证由 Authenticode 签名单独提供。
+桌面更新读取 [latest.json](https://github.com/YILING0013/novelai_local_web/releases/latest/download/latest.json)。Tauri 用更新签名校验安装包，Windows 发布者认证由 Authenticode 签名单独提供。

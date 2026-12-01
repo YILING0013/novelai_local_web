@@ -38,7 +38,7 @@ import org.json.JSONObject;
 @CapacitorPlugin(name = "NovelAIUpdate")
 public class UpdatePlugin extends Plugin {
     private static final String API_HOST = "api.github.com";
-    private static final String REPO = "Larissafro/novelai_local_web";
+    private static final String REPO = "YILING0013/novelai_local_web";
     private static final String API = "https://" + API_HOST + "/repos/" + REPO + "/releases?per_page=20&page=";
     private static final Pattern TAG = Pattern.compile("android-v([0-9]{1,5}\\.[0-9]{1,5}\\.[0-9]{1,5})");
     private static final Pattern DIGEST = Pattern.compile("sha256:([a-f0-9]{64})");

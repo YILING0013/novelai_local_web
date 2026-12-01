@@ -45,7 +45,7 @@ export function UpdateSettings() {
       {update.version && ['available', 'error'].includes(update.phase) && <Button variant="contained" onClick={() => run('updater_download')}>{zh ? '下载更新' : 'Download update'}</Button>}
       {update.phase === 'downloading' && <Button onClick={() => run('updater_cancel')}>{zh ? '取消下载' : 'Cancel download'}</Button>}
       {update.phase === 'ready' && <Button variant="contained" disabled={preparing} onClick={install}>{zh ? '安装并重新打开' : 'Install and reopen'}</Button>}
-      <Button onClick={() => { void openUrl('https://github.com/Larissafro/novelai_local_web/releases').catch(cause => setError(String(cause))); }}>{zh ? '下载页面' : 'Download page'}</Button>
+      <Button onClick={() => { void openUrl('https://github.com/YILING0013/novelai_local_web/releases').catch(cause => setError(String(cause))); }}>{zh ? '下载页面' : 'Download page'}</Button>
     </Stack>
     <Dialog open={preparing || update.phase === 'installing'} disableEscapeKeyDown><DialogContent>{zh ? '正在准备安装…' : 'Preparing to install…'}</DialogContent></Dialog>
   </Stack>;
