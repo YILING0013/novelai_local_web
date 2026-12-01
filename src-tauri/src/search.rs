@@ -115,7 +115,9 @@ pub fn images(db: &Connection, source: &str, q: &Query) -> Res<Vec<V>> {
     for mut v in all(db, "image")? {
         let trash = f["trash"] == true || f["trash"] == "true";
         let group = s(&f, "group");
-        if v["source"] != source
+        if s(&v["parameters"], "comicProjectId")
+            != q.get("project_id").map(String::as_str).unwrap_or("")
+            || v["source"] != source
             || v["missing"] == true
             || v["trashed_at"].is_string() != trash
             || (!group.is_empty()

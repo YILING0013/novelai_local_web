@@ -3,7 +3,7 @@
 import { createClientId } from '@/utils/browserCapabilities.mjs';
 
 import { useEffect, useRef, useState } from 'react';
-import { Alert, Box, Button, ButtonBase, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, List, ListItemButton, ListItemText, Tab, Tabs, TextField, Typography, useTheme } from '@mui/material';
+import { Alert, Box, Button, ButtonBase, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, List, ListItemButton, ListItemText, MenuItem, Tab, Tabs, TextField, Typography, useTheme } from '@mui/material';
 import { alpha, darken, lighten } from '@mui/material/styles';
 import { UploadFile } from '@mui/icons-material';
 import { useI18n } from '@/i18n/I18nProvider';
@@ -22,6 +22,7 @@ const messages = {
     gallery: '从画廊导入', comics: '导入漫画项目', session: '本次生成', outputs: '本地图库', references: '参考图库',
     sessionSearch: '搜索提示词或编号', emptySession: '本次会话还没有生成图像', generatedImage: '生成图像',
     untitled: '未命名',
+    project: '漫画项目', defaultProject: '我的漫画', independent: '独立画布',
     search: '搜索标题或文件名', emptyGallery: '此画廊还没有图像', emptyComics: '还没有漫画页面',
     cancel: '取消', import: '导入所选', all: '全部选择', file: '打开漫画项目文件',
     current: '当前编辑页', pages: '页', comicError: '漫画项目读取失败', importing: '正在导入…',
@@ -30,6 +31,7 @@ const messages = {
     gallery: 'Import from gallery', comics: 'Import comic project', session: 'This session', outputs: 'Local gallery', references: 'Reference gallery',
     sessionSearch: 'Search prompts or IDs', emptySession: 'No images generated in this session', generatedImage: 'Generated image',
     untitled: 'Untitled',
+    project: 'Comic project', defaultProject: 'My comic', independent: 'Independent canvases',
     search: 'Search titles or filenames', emptyGallery: 'No images in this gallery', emptyComics: 'No comic pages yet',
     cancel: 'Cancel', import: 'Import selected', all: 'Select all', file: 'Open comic project file',
     current: 'Current page', pages: 'pages', comicError: 'Unable to read the comic project', importing: 'Importing…',
@@ -50,6 +52,8 @@ export default function ImageProcessingWorkspace({ active, generatedItems, galle
   const [source, setSource] = useState('session');
   const [query, setQuery] = useState('');
   const [comicPages, setComicPages] = useState([]);
+  const [comicProjects, setComicProjects] = useState([]);
+  const [comicProjectId, setComicProjectId] = useState('');
   const [currentPageId, setCurrentPageId] = useState(null);
   const [selected, setSelected] = useState([]);
   const [busy, setBusy] = useState(false);
@@ -104,7 +108,7 @@ export default function ImageProcessingWorkspace({ active, generatedItems, galle
     return () => { cancelled = true; window.clearTimeout(timer); };
   }, [picker, source, query, t]);
 
-  const openPicker = async (kind, gallerySource = 'session') => {
+  const openPicker = async (kind, gallerySource = 'session', projectId) => {
     setPicker(kind);
     setSelected([]);
     setQuery('');
@@ -117,11 +121,16 @@ export default function ImageProcessingWorkspace({ active, generatedItems, galle
           setGallery({ entries: [], hasMore: false });
         }
       } else {
+        const editorPage = getCurrentComicPage();
         const library = await loadComicLibrary();
-        const current = getCurrentComicPage() || library.draft;
-        const pages = library.pages.map((page) => page.id === current?.id ? current : page);
+        const draft = editorPage || library.draft;
+        const scope = projectId ?? draft?.projectId ?? '';
+        const current = (draft?.projectId || '') === scope ? draft : null;
+        const pages = library.pages.filter((page) => (page.projectId || '') === scope).map((page) => page.id === current?.id ? current : page);
         if (current && !pages.some((page) => page.id === current.id)) pages.push(current);
         await loadComicFonts(pages.flatMap((page) => page.fonts));
+        setComicProjects(library.projects);
+        setComicProjectId(scope);
         setComicPages(pages);
         setCurrentPageId(current?.id);
         if (current) setSelected([current.id]);
@@ -196,8 +205,9 @@ export default function ImageProcessingWorkspace({ active, generatedItems, galle
         const project = await readComicProject(file);
         await loadComicFonts(project.pages.flatMap((page) => page.fonts));
         setComicPages(project.pages);
+        setComicProjectId('file');
         setCurrentPageId(null);
-        setSelected([project.activePageId]);
+        setSelected(project.activePageId ? [project.activePageId] : []);
         setPicker('comic');
       } catch (failure) {
         setError(`${text.comicError}: ${failure.message}`);
@@ -207,6 +217,12 @@ export default function ImageProcessingWorkspace({ active, generatedItems, galle
       <DialogTitle>{picker === 'gallery' ? text.gallery : text.comics}</DialogTitle>
       <DialogContent dividers sx={{ minHeight: 240 }}>
         {error && <Alert severity="error" sx={{ mb: 1 }}>{error}</Alert>}
+        {picker === 'comic' && comicProjects.length > 0 && <TextField select size="small" fullWidth label={text.project} value={comicProjectId} slotProps={{ select: { displayEmpty: true }, inputLabel: { shrink: true } }}
+          disabled={busy} onChange={(event) => openPicker('comic', 'session', event.target.value)} sx={{ mb: 2 }}>
+          {comicProjectId === 'file' && <MenuItem disabled value="file">{text.file}</MenuItem>}
+          <MenuItem value="">{text.independent}</MenuItem>
+          {comicProjects.map((project) => <MenuItem key={project.id} value={project.id}>{project.title || text.defaultProject}</MenuItem>)}
+        </TextField>}
         {picker === 'gallery' && <>
           <Tabs value={source} onChange={(_, value) => openPicker('gallery', value)} variant="scrollable" scrollButtons="auto">
             <Tab value="session" label={text.session} disabled={busy} /><Tab value="outputs" label={text.outputs} disabled={busy} /><Tab value="references" label={text.references} disabled={busy} />

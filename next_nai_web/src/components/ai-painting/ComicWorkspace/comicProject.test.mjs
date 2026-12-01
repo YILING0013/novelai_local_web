@@ -6,6 +6,7 @@ import { applyComicAIImage, buildComicAISections, validateComicAIPlan } from './
 import { createComicElement } from './comicElements.mjs';
 import { comicBalloonContours } from './comicBalloonPaths.mjs';
 import { exportComicProject, readComicProject } from './comicProject.mjs';
+import { createComicProject } from './comicProjectPlanner.mjs';
 
 const png = 'data:image/png;base64,aW1hZ2U=';
 const svg = `data:image/svg+xml;base64,${Buffer.from('<svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><circle r="4" cx="5" cy="5"/></svg>').toString('base64')}`;
@@ -24,7 +25,11 @@ test('项目保留页面顺序、最新草稿、图层曲线及完整生成任�
   draft.elements.push(createComicElement('bubble', { x: 30, y: 50, width: 200, height: 260 }, { layerId: 'dialogue', order: 3, text: '竖排中文', writingMode: 'vertical-rl', balloonContours: comicBalloonContours('speech'), fontFamily: 'comic-font-id', rotation: 21, skewX: 12, feather: 3, flipX: true }));
   draft.elements.push(createComicElement('sticker', { x: 130, y: 150, width: 100, height: 100 }, { layerId: 'dialogue', order: 4, dataUrl: svg }));
   const templates = [createComicTemplate(draft, 0, '自定义分镜')];
-  const blob = await exportComicProject({ pages: [first, second], templates, draft });
+  // 漫画项目只含文字设定，随页面一起导出，页面通过 comicPageId 关联。
+  const story = { ...createComicProject({ source: '雨天放学', writingLanguage: 'zh' }), title: '雨宿り',
+    chapters: [{ id: 'ch1', title: '一' }], pages: [{ id: 'pg1', chapterId: 'ch1', cast: [], comicPageId: draft.id, status: 'scripted' }] };
+  draft.projectId = story.id; draft.projectPageId = 'pg1';
+  const blob = await exportComicProject({ pages: [first, second], templates, draft, projects: [story] });
   const zip = await JSZip.loadAsync(await blob.arrayBuffer());
   const entries = Object.keys(zip.files).filter((path) => path.startsWith('assets/') && !zip.files[path].dir);
   assert.equal(entries.length, 3);
@@ -32,7 +37,7 @@ test('项目保留页面顺序、最新草稿、图层曲线及完整生成任�
   assert.ok(entries.some((path) => path.endsWith('.woff2')));
   assert.equal((await zip.file('comic-project.json').async('string')).includes(png), false);
   const restored = await readComicProject(blob);
-  assert.deepEqual(restored, { pages: [{ ...draft, order: 0 }, { ...second, order: 1 }], templates, activePageId: draft.id });
+  assert.deepEqual(restored, { pages: [{ ...draft, order: 0 }, { ...second, order: 1 }], templates, projects: [story], activePageId: draft.id });
   assert.equal(first.title, '');
 });
 
@@ -100,6 +105,7 @@ test('拒绝图片 ZIP、未知项目版本、缺失素材及损坏结构，不�
     (zip, manifest) => { manifest.pages[0].layers = []; },
     (zip, manifest) => { manifest.pages[0].panels[0].points = [{ x: 'bad', y: 1 }]; },
     (zip, manifest) => { manifest.activePageId = 'missing'; },
+    (zip, manifest) => { manifest.projects = [{ id: 'story', version: 1, title: '', characters: [], items: [], chapters: [], messages: [], pages: [{ id: 'pg1', chapterId: 'ch1', cast: [], comicPageId: 7 }] }]; },
   ]) {
     const zip = await JSZip.loadAsync(bytes);
     const manifest = JSON.parse(await zip.file('comic-project.json').async('string'));

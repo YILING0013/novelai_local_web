@@ -3,7 +3,7 @@ import { sha256 } from '../utils/cryptoUtils';
 import { fetchUrlAsBlob } from '@/utils/mediaAssets';
 
 let database;
-const fields = ['width', 'height', 'model', 'prompt', 'seed', 'filename', 'galleryParameters', 'isComposited', 'isGenerationResult', 'version'];
+const fields = ['width', 'height', 'model', 'prompt', 'seed', 'filename', 'galleryParameters', 'isComposited', 'isGenerationResult', 'comicProjectId', 'version'];
 
 /** 打开工作区历史。此库只拥有历史副本，移除历史不会删除输出目录中的原图。 */
 function openHistory() {

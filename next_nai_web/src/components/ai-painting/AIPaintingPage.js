@@ -61,8 +61,6 @@ import {
   ViewQuilt as ComicIcon,
   Warning as WarningIcon,
   PhotoFilter as ImageProcessingIcon,
-  Check as CheckIcon,
-  PlayArrow as PlayArrowIcon,
 } from '@mui/icons-material';
 import ItemDisplay from './ItemDisplay';
 import ImageEnhanceDialog from './ImageEnhanceDialog';
@@ -75,8 +73,6 @@ import { normalizeNoteCharacters } from './NoteBook/noteCharacters.mjs';
 import ParameterPanel from './ParameterPanel';
 import InpaintWorkspacePanel from './InpaintWorkspace/InpaintWorkspacePanel';
 import ComicWorkspace from './ComicWorkspace/ComicWorkspace';
-import { panelBounds } from './ComicWorkspace/comicDocument.mjs';
-import { getPanelResolutionParameters } from './utils/parameterMapping';
 import { GenerationProvider, useGeneration } from './Generation/GenerationContext';
 import BatchGenerationDialog from './tools/BatchGeneration/BatchGenerationDialog';
 import ErrorSummaryDialog from './tools/BatchGeneration/ErrorSummaryDialog';
@@ -89,7 +85,7 @@ import { extractActiveContent } from './PromptEditor';
 import { applyImageParametersToUI } from './utils/parameterMapping';
 import { extractMetadataFromFile, extractMetadataFromImageSrc } from './utils/metadataUtils';
 import { clearVibePanelState, getVibePanelState, saveVibePanelState } from './utils/vibeDB';
-import { getModelForPreciseReferences, getEffectiveReferenceParams, resolveWorkspaceReferences, restoreRequestReferenceImages } from './utils/novelAIReferenceParams.mjs';
+import { getModelForPreciseReferences, getEffectiveReferenceParams } from './utils/novelAIReferenceParams.mjs';
 import { sha256 as hashAccountIdentity } from './utils/cryptoUtils';
 import {
   DEFAULT_PAINTING_MODEL_ID,
@@ -373,7 +369,6 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
   const compactAndroid = androidLayout && isMobile;
   const workspaceRef = useRef(null);
-  const [comicEditorOpen, setComicEditorOpen] = useState(false);
   const parameterResizeRef = useRef(null);
   const [workspaceWidth, setWorkspaceWidth] = useState(0);
   const [parameterPanelWidth, setParameterPanelWidth] = useState(null);
@@ -402,7 +397,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
   };
   const {
     currentItem, selectedByGeneration,
-    generatedItems,
+    generatedItems, allGeneratedItems = generatedItems,
     generate,
     generatePreview,
     selectItem,
@@ -455,6 +450,9 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
   const comicWorkspaceRef = useRef(null);
   const comicTargetRef = useRef(null);
   const comicFlightRef = useRef(null);
+  const comicSequenceRef = useRef(null);
+  const [comicSequenceRunning, setComicSequenceRunning] = useState(false);
+  const [parameterEditorNode, setParameterEditorNode] = useState(null);
   const comicAIFlightRef = useRef(false);
   const regularPaintingSnapshotRef = useRef(null);
   const [comicSelectedTarget, setComicSelectedTarget] = useState(null);
@@ -497,6 +495,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
   }, [setVersionContext]);
   useEffect(() => () => {
     // 退出登录或关闭工作区时，只阻止尚未发送的后续请求。
+    stopComicSequence();
     const flight = comicFlightRef.current;
     if (!flight) return;
     flight.cancelled = true;
@@ -935,41 +934,13 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
     });
   }, [liveAccountSnapshot]);
 
-  /**
-   * 按全部分镜实际生成规则累计点数，每个可编辑画框只生成一张。
-   * @param {object} page 当前漫画页，包含画框、图层和暂存参数。
-   * @returns {{count: number, total: number|null}} 分镜数量及总点数；超限时总点数为空。
-   */
-  const getComicBatchCost = (page) => {
-    const panels = page.panels.filter((panel) => page.layers.some((layer) => layer.id === panel.layerId && layer.visible && !layer.locked));
-    let total = 0;
-    for (const panel of panels) {
-      const isSelected = panel.id === comicTargetRef.current?.panelId;
-      const savedState = !isSelected && panel.task?.params.parameterState;
-      const savedReferences = savedState && resolveWorkspaceReferences(savedState.params, savedState.referenceImages || restoreRequestReferenceImages(savedState.params),
-        panel.task.params.vibeImages || [], Boolean(savedState.imagePreview && savedState.restoredMask?.mask),
-        Boolean(savedState.imagePreview && savedState.directorToolParams));
-      const params = { ...(savedReferences ? savedReferences.params : generationParams), batchSize: 1 };
-      // 未暂存的其它画框会按框形匹配尺寸，预估也使用同样的尺寸。
-      if (!panel.task && !isSelected) Object.assign(params, getPanelResolutionParameters(params, panelBounds(panel)));
-      const imageParameters = savedState
-        ? { image: savedState.imagePreview, strength: params.strength, ...savedState.restoredMask }
-        : imageToImageCostParameters;
-      const referenceCount = savedReferences ? savedReferences.referenceParams?.director_reference_images_cached.length || 0 : referenceCounts.active;
-      const cost = calculateGenerationCost(params, imageParameters, referenceCount);
-      if (cost.total === null) return { count: panels.length, total: null };
-      total += cost.total;
-    }
-    return { count: panels.length, total };
-  };
-
   // 获取按钮状态的函数
   const getGenerateButtonState = () => {
     if (versionLoading) return {
       text: t('gallery.versionWorkspace.loading'), shortText: t('gallery.versionWorkspace.loading'),
       action: () => {}, color: 'primary', icon: <BrushIcon />, disabled: true, cost: null,
     };
-    if (comicGenerationBusy && comicFlightRef.current?.count > 1) {
+    if (!comicSequenceRunning && comicGenerationBusy && comicFlightRef.current?.count > 1) {
       return {
         text: t('painting.workspace.actions.cancelBatch', {
           current: comicFlightRef.current.index + 1, total: comicFlightRef.current.count,
@@ -1034,7 +1005,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
     }
 
     // 正在进行单次生成
-    if (isGenerating || imageToolBusy || comicGenerationBusy || comicAIBusy) {
+    if (isGenerating || imageToolBusy || comicSequenceRunning || comicGenerationBusy || comicAIBusy) {
       return {
         text: isInpaintMode
           ? t('painting.workspace.actions.inpaintingProgress', {
@@ -1791,7 +1762,8 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
   };
 
   const getPaintingSnapshot = () => ({
-    parameterState: parameterEditorRef.current.getSnapshot(),
+    parameterState: parameterEditorRef.current?.key === parameterEditorKey
+      ? parameterEditorRef.current.getSnapshot() : parameterEditorState,
     promptsByModel,
     vibeImages,
   });
@@ -1814,12 +1786,12 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
     if (mode === leftPanelMode) return;
     if (mode !== 'generation' && tutorialTopic) onExitSuggestionPractice();
     if (leftPanelMode === 'comic') {
+      stopComicSequence();
       if (comicTargetRef.current) {
         comicWorkspaceRef.current.saveTask(comicTargetRef.current, getPaintingSnapshot(), { record: false });
       }
       comicTargetRef.current = null;
       setComicSelectedTarget(null);
-      setComicEditorOpen(false);
       applyPaintingSnapshot(regularPaintingSnapshotRef.current);
     } else if (mode === 'comic') {
       regularPaintingSnapshotRef.current = getPaintingSnapshot();
@@ -1861,6 +1833,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
       }
       return;
     }
+    if (!options.sequence) stopComicSequence();
     if (previous && options.savePrevious !== false) {
       // 切换选框只是自动保留参数，不应成为画布中的一次撤销操作。
       comicWorkspaceRef.current.saveTask(previous, getPaintingSnapshot(), { record: false });
@@ -1870,27 +1843,105 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
     if (!target) return;
 
     const snapshot = savedSnapshot || {
-      parameterState: { params: { ...parameterEditorRef.current.defaultParams } },
+      parameterState: { params: { ...(parameterEditorRef.current?.defaultParams || generationParams) } },
       promptsByModel: {},
       vibeImages: [],
     };
     applyPaintingSnapshot(snapshot);
   };
 
-  const saveComicTask = () => {
-    const snapshot = getPaintingSnapshot();
-    if (comicTargetRef.current) comicWorkspaceRef.current.saveTask(comicTargetRef.current, snapshot);
-    return snapshot;
-  };
+  function stopComicSequence() {
+    const sequence = comicSequenceRef.current;
+    if (!sequence) return;
+    sequence.cancelled = true;
+    sequence.waiting?.resolve(null);
+    if (comicFlightRef.current) comicFlightRef.current.cancelled = true;
+  }
+
+  useEffect(() => {
+    const sequence = comicSequenceRef.current;
+    if (!sequence) return;
+    if (!active || leftPanelMode !== 'comic') {
+      stopComicSequence();
+    } else if (sequence.waiting && comicSelectedTarget?.pageId === sequence.pageId
+      && comicSelectedTarget.panelId === sequence.waiting.panelId && parameterEditorNode
+      && parameterEditorRef.current?.key === parameterEditorKey && getAllParametersRef.current) {
+      // 切框会重新挂载参数编辑器；等新框的提示词、角色和参考图都恢复后再读取。
+      sequence.waiting.resolve(() => ({ target: comicSelectedTarget, params: getAllParametersRef.current(), snapshot: getPaintingSnapshot() }));
+    }
+  });
+
+  async function waitForNextComicImage(batch) {
+    // 官方接口连续发送之间留出十五秒。停止后只保留已经派发的图像。
+    for (let tick = 0; tick < 30 && !batch.cancelled; tick += 1) {
+      await new Promise((resolve) => window.setTimeout(resolve, 500));
+    }
+  }
+
+  async function generateComicPanel(target, parameters, snapshot, projectId) {
+    if (!comicWorkspaceRef.current?.saveTask(target, snapshot)) {
+      showNotification(comicText.missing, 'warning');
+      return false;
+    }
+    const { getLatestParams: ignoredLatestParams, ...fixedParams } = parameters;
+    const count = Math.min(8, Math.max(1, Number.parseInt(fixedParams.batchSize, 10) || 1));
+    // 本地后端每个批次最多八张。不同画框独立分配批次，整页可以超过八张。
+    const batchId = count > 1 || comicSequenceRef.current ? createClientId() : null;
+    const flight = { ...target, batchId, count, index: 0, cancelled: false };
+    comicFlightRef.current = flight;
+    setComicGenerationBusy(true);
+    try {
+      for (let index = 0; index < count && !flight.cancelled; index += 1) {
+        flight.index = index;
+        const item = await generate({ ...fixedParams, batchSize: 1,
+          ...(batchId ? { batch_id: batchId, index, batch_size: count } : {}),
+          ...(count > 1 ? { seed: '' } : {}),
+        }, { comicProjectId: projectId });
+        if (!item) throw createWorkspaceError('GENERATION_FAILED');
+        // 本地生成接口已经把图像写入磁盘画廊，再将结果送回发起任务的画框。
+        const blob = item.cachedBlob || await fetchUrlAsBlob(item.downloadSrc || item.originalSrc || item.src);
+        const dataUrl = await new Promise((resolve, reject) => {
+          const reader = new FileReader();
+          reader.onload = () => resolve(reader.result);
+          reader.onerror = reject;
+          reader.readAsDataURL(blob);
+        });
+        const image = await new Promise((resolve, reject) => {
+          const decoded = new window.Image();
+          decoded.onload = () => resolve({ dataUrl, width: decoded.naturalWidth, height: decoded.naturalHeight });
+          decoded.onerror = reject;
+          decoded.src = dataUrl;
+        });
+        const received = await comicWorkspaceRef.current?.receiveGeneratedImage({ ...target, image });
+        if (item.saveError) {
+          // 磁盘失败时保留已生成的图像和画框内容，停止后续付费请求并明确提示。
+          showNotification(t('librarySettings.saveFailed'), 'warning', false);
+          return false;
+        }
+        if (!received) {
+          showNotification(comicText.missing, 'warning');
+          return false;
+        }
+        if (index < count - 1) await waitForNextComicImage(flight);
+      }
+      if (flight.cancelled) showNotification(t('painting.workspace.notifications.batchCancelled'), 'info');
+      return !flight.cancelled;
+    } finally {
+      if (batchId && (flight.cancelled || flight.index < count - 1)) await apiClient.cancelImageBatch(batchId).catch(() => {});
+      comicFlightRef.current = null;
+      setComicGenerationBusy(false);
+    }
+  }
 
   // 图像生成请求
   const handleGenerate = async (allComicPanels = false) => {
     if (tutorialPromptActive) return;
-    if (imageToolBusyRef.current || comicFlightRef.current || comicAIFlightRef.current || isGenerating) return;
+    if (imageToolBusyRef.current || comicFlightRef.current || comicSequenceRef.current || comicAIFlightRef.current || isGenerating) return;
     let requestedModel = generationParams.model;
     const comicPage = leftPanelMode === 'comic' ? comicWorkspaceRef.current?.getCurrentPage() : null;
     const generateEveryPanel = allComicPanels === true && Boolean(comicPage);
     const availablePanels = generateEveryPanel ? comicPage.panels.filter((panel) => comicPage.layers.some((layer) => layer.id === panel.layerId && layer.visible && !layer.locked)) : [];
+    if (generateEveryPanel && (!availablePanels.length || !parameterEditorNode || versionLoading || batchStatus.active)) return;
     const firstPanel = availablePanels[0];
     const comicTarget = leftPanelMode === 'comic' ? comicTargetRef.current || (firstPanel ? { pageId: comicPage.id, panelId: firstPanel.id, panelNumber: comicPage.panels.indexOf(firstPanel) + 1 } : null) : null;
     if (leftPanelMode === 'comic' && !comicTarget) return;
@@ -2043,60 +2094,34 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
       }
 
       if (comicTarget) {
-        const currentSnapshot = saveComicTask();
-        setComicGenerationBusy(true);
-        // 在第一张请求前固定所有画框的参数和目标，切页或切换表单不会改变队列。
-        const { getLatestParams: ignoredLatestParams, ...fixedParams } = params;
-        const queue = generateEveryPanel ? availablePanels.map((panel) => {
-          const snapshot = panel.id === comicTargetRef.current?.panelId ? currentSnapshot : panel.task?.params || currentSnapshot;
-          const panelParams = getAllParametersRef.current(snapshot);
-          if (!panel.task && panel.id !== comicTargetRef.current?.panelId) Object.assign(panelParams, getPanelResolutionParameters(panelParams, panelBounds(panel)));
-          const target = { pageId: comicPage.id, panelId: panel.id, panelNumber: comicPage.panels.indexOf(panel) + 1 };
-          return { target, params: panelParams };
-        }) : Array.from({ length: Math.min(8, Math.max(1, Number.parseInt(fixedParams.batchSize, 10) || 1)) }, () => ({ target: comicTarget, params: fixedParams }));
-        const count = queue.length;
-        const batchId = count > 1 ? createClientId() : null;
-        comicFlightRef.current = { ...comicTarget, batchId, count, index: 0, cancelled: false };
-        let panelReceived = true;
-        for (let index = 0; index < count; index += 1) {
-          if (comicFlightRef.current.cancelled) break;
-          comicFlightRef.current.index = index;
-          const entry = queue[index];
-          requestedModel = entry.params.model;
-          const item = await generate({ ...entry.params, batchSize: 1,
-            ...(batchId ? { batch_id: batchId, index, batch_size: count, ...(!generateEveryPanel ? { seed: '' } : {}) } : {}),
-          });
-          if (!item) throw createWorkspaceError('GENERATION_FAILED');
-          // 本地生成接口已经把图像写入磁盘画廊，再将结果送回发起任务的画框。
-          const blob = item.cachedBlob || await fetchUrlAsBlob(item.downloadSrc || item.originalSrc || item.src);
-          const dataUrl = await new Promise((resolve, reject) => {
-            const reader = new FileReader();
-            reader.onload = () => resolve(reader.result);
-            reader.onerror = reject;
-            reader.readAsDataURL(blob);
-          });
-          const image = await new Promise((resolve, reject) => {
-            const decoded = new window.Image();
-            decoded.onload = () => resolve({ dataUrl, width: decoded.naturalWidth, height: decoded.naturalHeight });
-            decoded.onerror = reject;
-            decoded.src = dataUrl;
-          });
-          panelReceived = await comicWorkspaceRef.current.receiveGeneratedImage({ ...entry.target, image });
-          if (item.saveError) {
-            // 磁盘失败时保留已生成的图像和画框内容，停止后续付费请求并明确提示。
-            showNotification(t('librarySettings.saveFailed'), 'warning', false);
-            return;
+        const projectId = comicPage?.projectId;
+        if (generateEveryPanel) {
+          const sequence = { pageId: comicPage.id, cancelled: false, waiting: null };
+          comicSequenceRef.current = sequence;
+          setComicSequenceRunning(true);
+          for (const [index, panel] of availablePanels.entries()) {
+            if (sequence.cancelled) break;
+            const current = comicTargetRef.current;
+            let draft;
+            if (current?.pageId === comicPage.id && current.panelId === panel.id) {
+              draft = { target: current, params: getAllParametersRef.current(), snapshot: getPaintingSnapshot() };
+            } else {
+              const readDraft = await new Promise((resolve) => {
+                sequence.waiting = { panelId: panel.id, resolve };
+                if (!comicWorkspaceRef.current?.selectGenerationPanel(comicPage.id, panel.id)) resolve(null);
+              });
+              sequence.waiting = null;
+              if (sequence.cancelled) break;
+              if (!readDraft) { showNotification(comicText.missing, 'warning'); return; }
+              draft = readDraft();
+            }
+            requestedModel = draft.params.model;
+            if (!await generateComicPanel(draft.target, draft.params, draft.snapshot, projectId)) return;
+            if (index < availablePanels.length - 1) await waitForNextComicImage(sequence);
           }
-          // 沿用本地版连续生成间隔；取消只阻止下一张，不丢弃已返回的结果。
-          if (index < count - 1 && !comicFlightRef.current.cancelled) {
-            for (let tick = 0; tick < 30 && !comicFlightRef.current.cancelled; tick += 1) await new Promise((resolve) => window.setTimeout(resolve, 500));
-          }
-        }
-        if (comicFlightRef.current.cancelled) {
-          showNotification(t('painting.workspace.notifications.batchCancelled'), 'info');
-          return;
-        }
-        showNotification(panelReceived ? comicText.received : comicText.missing, panelReceived ? 'success' : 'warning');
+          if (sequence.cancelled) { showNotification(t('painting.workspace.notifications.batchCancelled'), 'info'); return; }
+        } else if (!await generateComicPanel(comicTarget, params, getPaintingSnapshot(), projectId)) return;
+        showNotification(comicText.received, 'success');
         return;
       }
 
@@ -2206,13 +2231,9 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
           || 'painting.workspace.errors.generationFailed',
       });
     } finally {
-      if (comicTarget) {
-        const flight = comicFlightRef.current;
-        if (flight?.batchId && (flight.cancelled || flight.index < flight.count - 1)) {
-          await apiClient.cancelImageBatch(flight.batchId).catch(() => {});
-        }
-        comicFlightRef.current = null;
-        setComicGenerationBusy(false);
+      if (generateEveryPanel) {
+        comicSequenceRef.current = null;
+        setComicSequenceRunning(false);
       }
     }
   };
@@ -2601,7 +2622,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
   const parameterEditor = (
     <>
       {/* 参数面板 - 传递expandedPanels和onExpandedPanelsChange */}
-      <Box sx={{ flexShrink: 0, minWidth: 0, pb: 1 }}>
+      <Box ref={setParameterEditorNode} sx={{ flexShrink: 0, minWidth: 0, pb: 1 }}>
         <ParameterPanel
           loadAccountSettings={!tutorialPromptActive}
           parameterToolbarContainer={leftPanelMode === 'comic' ? comicToolbarContainer : (isMobile ? drawerToolbarContainer : parameterToolbarContainer)}
@@ -2669,10 +2690,11 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
       onMove: (index, center) => parameterEditorRef.current?.setCharacterCenter(index, center),
     } : null;
 
-  const comicGenerationAction = { ...getGenerateButtonState(), loading: comicGenerationBusy || comicAIBusy || isGenerating };
-  const closeComicEditor = () => {
-    saveComicTask();
-    setComicEditorOpen(false);
+  const comicGenerationAction = {
+    ...getGenerateButtonState(),
+    loading: comicSequenceRunning || comicGenerationBusy || comicAIBusy || isGenerating,
+    sequenceDisabled: tutorialPromptActive || !parameterEditorNode || versionLoading
+      || imageToolBusy || comicGenerationBusy || isGenerating || batchStatus.active,
   };
 
   useEffect(() => {
@@ -2711,24 +2733,6 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
         }}
         onDropCapture={handlePageDrop}
       >
-        {/* 保留分镜参数状态，但关闭后整层退出布局，防止内部过渡控件拦住侧栏触摸。 */}
-        {compactAndroid && leftPanelMode === 'comic' && <Dialog
-          open={active && comicEditorOpen} keepMounted fullScreen onClose={closeComicEditor}
-          sx={{ '&.MuiModal-hidden': { display: 'none' } }}
-          aria-labelledby="mobile-comic-editor-title">
-          <DialogTitle id="mobile-comic-editor-title" sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}>
-            {comicText.edit} {comicSelectedTarget && `#${comicSelectedTarget.panelNumber}`}
-            <IconButton aria-label={comicText.close} onClick={closeComicEditor}><CloseIcon /></IconButton>
-          </DialogTitle>
-          <DialogContent dividers>{parameterEditor}</DialogContent>
-          <DialogActions sx={{ gap: 1 }}>
-            <Button aria-label={comicText.save} onClick={() => { closeComicEditor(); showNotification(comicText.saved); }}><CheckIcon /></Button>
-            <Button aria-label={comicGenerationAction.text} variant="contained" disabled={comicGenerationAction.disabled}
-              onClick={comicGenerationAction.action} startIcon={<PlayArrowIcon />}>
-              {comicGenerationAction.costLabel || comicGenerationAction.text}
-            </Button>
-          </DialogActions>
-        </Dialog>}
         {/* 通知提示框 */}
         <Snackbar
           open={notification.open}
@@ -2939,16 +2943,16 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
                 <ComicWorkspace characterPlacement={comicCharacterPlacement}
                   ref={comicWorkspaceRef}
                   active={active && leftPanelMode === 'comic'}
-                  generatedItems={generatedItems}
+                  generatedItems={allGeneratedItems}
                   onSelectTask={handleComicSelectTask}
                   androidLayout={androidLayout}
-                  manualEditor={!compactAndroid && leftPanelMode === 'comic' ? parameterEditor : null}
-                  onEditTask={() => setComicEditorOpen(true)}
+                  manualEditor={leftPanelMode === 'comic' ? parameterEditor : null}
+                  onEditTask={setComicPanelBounds}
                   onPanelBoundsChange={setComicPanelBounds}
                   onParameterToolbarChange={setComicToolbarContainer}
                   directorImageModels={MODEL_OPTIONS.filter(({ value }) => isNovelAIV5Model(value))}
-                  generatingSequence={comicGenerationBusy && Boolean(comicFlightRef.current?.count > 1)}
-                  onStopSequence={() => { if (comicFlightRef.current) comicFlightRef.current.cancelled = true; }}
+                  generatingSequence={comicSequenceRunning}
+                  onStopSequence={stopComicSequence}
                   onGenerateAll={() => handleGenerate(true)}
                   onSaveTask={getPaintingSnapshot}
                   onGenerate={comicGenerationAction.action}

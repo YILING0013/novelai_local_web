@@ -8,8 +8,8 @@ import { createComicElement } from './comicElements.mjs';
 import { buildComicLetteringElements } from './comicLettering.mjs';
 
 const source = readFileSync(new URL('./ComicWorkspace.js', import.meta.url), 'utf8');
-const start = source.indexOf('  function getAIPage(pageId) {');
-const end = source.indexOf('  async function savePage() {', start);
+const start = source.indexOf('  const getAIPage = useCallback((pageId) => {');
+const end = source.indexOf('  async function saveProject(project) {', start);
 assert.ok(start >= 0 && end > start, '需要执行 Workspace 中的 AI 页面回调');
 // 直接取实际回调，保存函数由测试控制完成时机，覆盖 await 前后的真实页面引用。
 const implementation = source.slice(start, end);
@@ -26,7 +26,7 @@ function workspaceScenario({ pages, current = pages[0], save = async (page) => (
   const deletingPages = { current: new Set() };
   const writes = [], drafts = [], undo = [], replacements = [], selections = [], pageLists = [];
   const callbacks = runInNewContext(`${implementation}\n({ getAIPage, updateAIPage, applyAIResult })`, {
-    pageRef, pagesRef, deletingPages, history: { current: { undo, redo: [] } },
+    pageRef, pagesRef, deletedPages: deletingPages, projectsRef: { current: [] }, setPage() {}, setDirty() {}, useCallback: fn => fn, w: zh => zh, history: { current: { undo, redo: [] } },
     applyComicAIImage, comicAISectionFingerprint, buildComicLetteringElements,
     replacePage(next, record) {
       if (record) undo.push(pageRef.current);
@@ -59,7 +59,7 @@ test('保存期间的新编辑不进入回填基线，后续文字结果不能�
   assert.equal(applied.fingerprint, appliedFingerprint);
   assert.notEqual(applied.fingerprint, comicAISectionFingerprint(edited, 0));
   assert.equal(scenario.getAIPage(page.id), edited);
-  assert.equal(scenario.drafts[0], edited, '草稿应保存等待期间的最新页面');
+  assert.equal(scenario.getAIPage(page.id), edited, '回填保存不能覆盖等待期间编辑的草稿');
   assert.equal(scenario.undo.length, 1);
   assert.equal(scenario.undo[0], page);
 
@@ -72,7 +72,7 @@ test('保存期间的新编辑不进入回填基线，后续文字结果不能�
   assert.equal(scenario.undo.length, 1);
 });
 
-test('没有交错编辑时，原图与文字回填共用一次撤销并保留完整生成结果', async () => {
+test('原图与手动核对的对白分别可撤销并保留完整生成结果', async () => {
   const page = createComicPage();
   const scenario = workspaceScenario({ pages: [page] });
   const delivery = { pageId: page.id, sectionId: 0, image, originalImage: image, taskId: 'generation-1', expectedFingerprint: comicAISectionFingerprint(page, 0) };
@@ -82,10 +82,8 @@ test('没有交错编辑时，原图与文字回填共用一次撤销并保留�
   const cleaned = await scenario.applyAIResult({ ...delivery, image: cleanedImage, result, expectedFingerprint: original.fingerprint, record: false, undoToken: original.undoToken });
 
   assert.equal(cleaned.applied, true);
-  assert.equal(original.undoToken, page);
-  assert.equal(cleaned.undoToken, original.undoToken);
-  assert.equal(scenario.undo.length, 1);
-  assert.equal(scenario.undo[0], page, '撤销快照应直接回到生成前');
+  assert.equal(scenario.undo.length, 2);
+  assert.equal(scenario.undo[0], page);
   assert.equal(scenario.pageRef.current.panels.find((panel) => panel.comicAIRole === 'image').image.dataUrl, cleanedImage.dataUrl);
   assert.equal(scenario.pageRef.current.elements[0].text, '可编辑对白');
 });
@@ -105,7 +103,7 @@ test('原图保存期间插入标题编辑后，文字回填独立撤销且不�
   const editedPage = scenario.pageRef.current;
   finishSave();
   const original = await pending;
-  assert.equal(original.undoToken, page, '原图撤销标识在等待保存之前固定');
+  assert.equal(scenario.undo[0], page);
   const cleaned = await scenario.applyAIResult({ ...delivery, image: { ...image, dataUrl: 'data:image/png;base64,Y2xlYW5lZA==' }, result: { blocks: [] },
     expectedFingerprint: original.fingerprint, record: false, undoToken: original.undoToken });
 
@@ -171,10 +169,12 @@ test('删除标记立即阻止当前页和后台页的读取、保存与强制�
   for (const page of pages) {
     scenario.deletingPages.current.add(page.id);
     assert.equal(scenario.getAIPage(page.id), null);
-    assert.equal(await scenario.updateAIPage(page.id, () => { updates += 1; return { ...page, title: '不应保存' }; }), null);
-    const result = await scenario.applyAIResult({ pageId: page.id, sectionId: 0, image, force: true });
-    assert.equal(result.applied, false);
-    assert.equal(result.fingerprint, null);
+    await assert.rejects(scenario.updateAIPage(page.id, () => { updates += 1; return { ...page, title: '不应保存' }; }), /已删除/);
+    if (scenario.pageRef.current.id === page.id) {
+      await assert.rejects(scenario.applyAIResult({ pageId: page.id, sectionId: 0, image, force: true }), /已删除/);
+    } else {
+      assert.equal((await scenario.applyAIResult({ pageId: page.id, sectionId: 0, image, force: true })).applied, false);
+    }
   }
   assert.equal(updates, 0);
   assert.equal(scenario.writes.length, 0);
@@ -197,7 +197,7 @@ test('先前保存完成时不重新加入已删除页，也不覆盖切换后�
   scenario.pageRef.current = next;
   finishSave();
 
-  assert.equal(await pending, null);
+  await pending;
   assert.deepEqual(Array.from(scenario.pagesRef.current, (page) => page.id), [next.id]);
   assert.equal(scenario.pageRef.current, next);
   assert.equal(scenario.getAIPage(origin.id), null);

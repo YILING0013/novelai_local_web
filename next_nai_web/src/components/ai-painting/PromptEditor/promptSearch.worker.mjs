@@ -1,4 +1,5 @@
 import assets from './promptSearchAssets.json';
+import { gunzipSync } from 'fflate';
 import { openPromptCatalog } from './promptCatalog.mjs';
 
 let catalog;
@@ -12,10 +13,12 @@ async function loadCatalog() {
   ]);
   if (!response.ok) throw new Error('catalog_unavailable');
   const [bytes] = await Promise.all([
-    new Response(response.body.pipeThrough(new DecompressionStream('gzip'))).arrayBuffer(),
+    response.arrayBuffer(),
     runtime.default({ module_or_path: fetch(base + assets.wasmFile, { cache: 'force-cache' }) }),
   ]);
-  return openPromptCatalog(new Uint8Array(bytes), runtime.TagCatalog);
+  // 部分宿主按 HTTP 编码解压后再交给 Worker；其余情况直接解压随包词库。
+  const data = new Uint8Array(bytes);
+  return openPromptCatalog(data[0] === 0x1f && data[1] === 0x8b ? gunzipSync(data) : data, runtime.TagCatalog);
 }
 
 self.onmessage = async ({ data }) => {

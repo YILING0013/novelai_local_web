@@ -166,6 +166,10 @@ pub fn scan(c: &Core, db: &Connection, source: &str) -> Res<Vec<V>> {
                 )?;
                 if let Some((_, v)) = prev {
                     del(db, "image", s(&item, "id"))?;
+                    // 项目归属由本机生成时记录，重新读取图片元数据时沿用原归属。
+                    if let Some(project_id) = v["parameters"]["comicProjectId"].as_str() {
+                        item["parameters"]["comicProjectId"] = json!(project_id);
+                    }
                     for key in [
                         "id",
                         "url",
@@ -197,6 +201,7 @@ pub fn scan(c: &Core, db: &Connection, source: &str) -> Res<Vec<V>> {
     }
     Ok(errors)
 }
+
 pub fn move_file(db: &Connection, item: &V, action: &str) -> Res<()> {
     let key = s(item, "id");
     let Some(f) = load(db, "image-file", key)? else {
@@ -284,4 +289,107 @@ pub fn collect(c: &Core, db: &Connection) -> Res<()> {
         }
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn imported_png_project_metadata_does_not_hide_a_personal_reference() {
+        use base64::{engine::general_purpose::STANDARD, Engine};
+
+        let directory = tempfile::tempdir().unwrap();
+        let core = Core::open(directory.path(), directory.path()).unwrap();
+        let image = image::DynamicImage::new_rgb8(4, 4);
+        let document =
+            json!({"png":{"Comment":{"comicProjectId":"other-project","prompt":"line art"}}});
+        let png = crate::metadata::export(&image, &document, &json!({"mode":"edit"})).unwrap();
+        let imported = core
+            .dispatch(
+                "desktop",
+                "POST",
+                "/api/local/gallery/import",
+                json!({"source":"references","files":[{"name":"reference.png","data":STANDARD.encode(png)}]}),
+            )
+            .await;
+        let entry = &imported.body["items"][0];
+        assert!(entry["id"].is_string(), "{}", imported.body);
+        assert_eq!(
+            entry["metadata_document"]["png"]["Comment"]["comicProjectId"],
+            "other-project"
+        );
+        let personal = core
+            .dispatch(
+                "desktop",
+                "GET",
+                "/api/local/gallery?source=references",
+                V::Null,
+            )
+            .await;
+        assert_eq!(personal.body["total"], 1, "{}", personal.body);
+        assert_eq!(personal.body["items"][0]["id"], entry["id"]);
+        assert_eq!(personal.body["items"][0]["prompt"], "line art");
+    }
+
+    #[tokio::test]
+    async fn rescan_keeps_edited_output_in_its_comic_project() {
+        let directory = tempfile::tempdir().unwrap();
+        let core = Core::open(directory.path(), directory.path()).unwrap();
+        let mut png = std::io::Cursor::new(Vec::new());
+        image::DynamicImage::new_rgb8(4, 4)
+            .write_to(&mut png, image::ImageFormat::Png)
+            .unwrap();
+        let original_id = {
+            let db = core.db.lock().unwrap();
+            let mut item = crate::library::import(
+                &core,
+                &db,
+                "outputs",
+                "page.png",
+                png.get_ref(),
+                &json!({"parameters": {"comicProjectId": "project-a"}}),
+            )
+            .unwrap();
+            save_new(&core, &db, &mut item, png.get_ref()).unwrap();
+            item["id"].clone()
+        };
+
+        // 外部编辑只改磁盘文件，项目号原先只存在于本地图库索引中。
+        image::DynamicImage::new_rgb8(256, 512)
+            .save(directory.path().join("outputs").join("page.png"))
+            .unwrap();
+        let project = core
+            .dispatch(
+                "desktop",
+                "GET",
+                "/api/local/gallery?source=outputs&project_id=project-a",
+                V::Null,
+            )
+            .await;
+        assert_eq!(project.body["total"], 1, "{}", project.body);
+        assert_eq!(project.body["items"][0]["id"], original_id);
+        assert_eq!(project.body["items"][0]["height"], 512);
+        let edited = core
+            .dispatch(
+                "desktop",
+                "PATCH",
+                &format!("/api/local/gallery/{}", original_id.as_str().unwrap()),
+                json!({"parameters":{"seed":37,"comicProjectId":"another-project"}}),
+            )
+            .await;
+        assert_eq!(
+            edited.body["parameters"],
+            json!({"seed":37,"comicProjectId":"project-a"})
+        );
+        let personal = core
+            .dispatch(
+                "desktop",
+                "GET",
+                "/api/local/gallery?source=outputs",
+                V::Null,
+            )
+            .await;
+        assert_eq!(personal.body["total"], 0, "{}", personal.body);
+    }
 }

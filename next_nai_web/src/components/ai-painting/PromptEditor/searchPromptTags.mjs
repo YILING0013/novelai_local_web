@@ -13,7 +13,7 @@ const pending = new Map();
  */
 export function searchPromptTags(query, { limit = 40, syntax = DEFAULT_PROMPT_SYNTAX, signal } = {}) {
   return new Promise((resolve, reject) => {
-    signal?.throwIfAborted();
+    if (signal?.aborted) { reject(signal.reason); return; }
     if (!worker) {
       worker = new Worker(new URL('./promptSearch.worker.mjs', import.meta.url), { type: 'module' });
       worker.onmessage = ({ data }) => {

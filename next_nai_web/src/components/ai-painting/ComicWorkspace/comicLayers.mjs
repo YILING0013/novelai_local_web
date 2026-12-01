@@ -13,6 +13,8 @@ function allItems(page) {
  * @returns {object} 可编辑的页面；字段已齐全时返回原对象。
  */
 export function ensureComicLayers(page) {
+  // 旧画布以节拍编号关联故事，保留原字段并让看板、重新编排和出图进度指向同一页。
+  if (page.projectBeatId && page.projectPageId === undefined) page = { ...page, projectPageId: page.projectBeatId };
   const sourceLayers = page.layers?.length ? page.layers : DEFAULT_LAYERS.map((kind) => ({ id: kind, kind }));
   const normalizedLayers = sourceLayers.map((layer) => {
     if (layer.name !== undefined && layer.kind && layer.visible !== undefined && layer.locked !== undefined) return layer;

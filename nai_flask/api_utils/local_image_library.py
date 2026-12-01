@@ -57,7 +57,7 @@ def normalize_image_parameters(values):
         "negativePrompt": ("negativePrompt", "negative_prompt", "uc"),
         "width": ("width",), "height": ("height",), "steps": ("steps",),
         "guidanceScale": ("guidanceScale", "scale"), "seed": ("seed",),
-        "model": ("model", "model_name"), "sampler": ("sampler",),
+        "comicProjectId": ("comicProjectId",), "model": ("model", "model_name"), "sampler": ("sampler",),
         "noiseSchedule": ("noiseSchedule", "noise_schedule"),
         "promptGuidanceRescale": ("promptGuidanceRescale", "cfg_rescale"),
         "smea": ("smea", "sm"), "dyn": ("dyn", "sm_dyn"),
@@ -172,6 +172,8 @@ def _inspect_image(file):
         if warnings:
             raw["metadata_warning"] = "; ".join(warnings)
         parameters = normalize_image_parameters(metadata_parameters(document))
+        # 项目归属只来自这台设备的图库索引。导入其他项目导出的 PNG 仍属于当前图库。
+        parameters.pop("comicProjectId", None)
         oriented = ImageOps.exif_transpose(image)
         width, height = oriented.size
         parameters.setdefault("width", width)
@@ -314,10 +316,12 @@ class LocalImageLibrary:
         existing = db.execute("SELECT * FROM library_images WHERE source=? AND root=? AND relative_path=? AND trashed_at IS NULL", (source, str(root), relative_path)).fetchone()
         image_id = existing["id"] if existing else (image_id or uuid.uuid4().hex)
         parameters = inspected["parameters"]
-        if existing and "model" not in parameters:
-            saved_model = json.loads(existing["parameters_json"]).get("model")
-            if saved_model:
-                parameters["model"] = saved_model
+        if existing:
+            saved = json.loads(existing["parameters_json"])
+            if saved.get("comicProjectId"):
+                parameters["comicProjectId"] = saved["comicProjectId"]
+            if saved.get("model"):
+                parameters.setdefault("model", saved["model"])
         values = {
             "title": existing["title"] if existing else path.stem,
             "prompt": parameters.get("positivePrompt", ""),
@@ -593,6 +597,7 @@ class LocalImageLibrary:
                     if isinstance(value, str):
                         pnginfo.add_itxt(key, value)
                 comment = dict(parameters)
+                comment.pop("comicProjectId", None)
                 comment["prompt"] = parameters.get("positivePrompt", "")
                 comment["uc"] = parameters.get("negativePrompt", "")
                 pnginfo.add_itxt("Comment", json.dumps(comment, ensure_ascii=False))
@@ -619,6 +624,7 @@ class LocalImageLibrary:
         with self.lock, self._connect() as db:
             row = self._row(db, image_id)
             values = self._record(row)
+            project_id = values["parameters"].get("comicProjectId")
             values.update(changes)
             for field in ("title", "prompt", "negative_prompt", "style_prompt"):
                 if not isinstance(values[field], str) or len(values[field]) > 100_000:
@@ -628,6 +634,9 @@ class LocalImageLibrary:
             self._check_group(db, values["group_id"], row["source"])
             parameters = normalize_image_parameters(values["parameters"])
             if "parameters" in changes:
+                parameters.pop("comicProjectId", None)
+                if project_id:
+                    parameters["comicProjectId"] = project_id
                 if "prompt" not in changes and "positivePrompt" in parameters:
                     values["prompt"] = parameters["positivePrompt"]
                 if "negative_prompt" not in changes and "negativePrompt" in parameters:

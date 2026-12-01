@@ -159,7 +159,7 @@ def _validate_filters(filters):
 
 def search_images(library, source=None, limit=60, offset=0, group_id=None, query="", trashed=False,
                   model="", orientation="", tags="", negative_tags="", sort="newest",
-                  similar_to="", min_similarity=0.0, collection_id=""):
+                  similar_to="", min_similarity=0.0, collection_id="", project_id=None):
     """
     在活动目录内组合筛选、比较提示词，完成全量排序后再分页。
 
@@ -178,6 +178,7 @@ def search_images(library, source=None, limit=60, offset=0, group_id=None, query
         sort: newest、oldest 或 similarity。
         similar_to: 提示词相似检索的参考图片 ID，结果不含参考图自身。
         min_similarity: 0 到 1 的最低相似度。
+        project_id: 指定漫画项目；空串读取个人图库，省略则读取完整索引。
         collection_id: 智能收藏 ID，非空请求条件覆盖已保存条件。
 
     Returns:
@@ -208,6 +209,9 @@ def search_images(library, source=None, limit=60, offset=0, group_id=None, query
             clauses.append("(source=? AND root=?)")
             args.extend((current_source, str(library._root(current_source))))
         where = f"({' OR '.join(clauses)}) AND missing=0 AND trashed_at IS {'NOT ' if filters.get('trash') else ''}NULL"
+        if project_id is not None:
+            where += " AND COALESCE(json_extract(parameters_json, '$.comicProjectId'), '')=?"
+            args.append(project_id)
         group = filters.get("group")
         if group == "__ungrouped":
             where += " AND group_id IS NULL"

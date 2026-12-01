@@ -2,6 +2,7 @@
 
 import io
 import json
+import os
 
 import pytest
 from PIL import Image, PngImagePlugin
@@ -135,3 +136,26 @@ def test_invalid_search_filters_are_visible_errors(library, filters):
 def test_collections_reject_non_filter_fields(library, filters):
     with pytest.raises(ExposableError):
         create_collection(library, "references", "invalid", filters)
+
+
+def test_project_gallery_scope_survives_rescan(library):
+    """同一张图生成在不同项目时分别可见，个人图库仍能读取旧作品。"""
+    output = io.BytesIO()
+    Image.new("RGB", (32, 24)).save(output, "PNG")
+    ids = {}
+    for owner in ("", "project-a", "project-b"):
+        record = library.save_generated(output.getvalue(), filename="fixture", metadata={"comicProjectId": owner} if owner else {})
+        ids[owner] = record["id"]
+    image_path = library.image_path(ids["project-a"])
+    with Image.open(image_path) as image:
+        assert "comicProjectId" not in json.loads(image.info["Comment"])
+    library.update_image(ids["project-a"], {"parameters": {"seed": 7, "comicProjectId": "project-b"}})
+    stat = image_path.stat()
+    os.utime(image_path, ns=(stat.st_atime_ns, stat.st_mtime_ns + 2_000_000_000))
+    assert library.scan("outputs")["indexed"] == 1
+    for owner, image_id in ids.items():
+        result = search_images(library, source="outputs", project_id=owner)
+        assert [item["id"] for item in result["items"]] == [image_id]
+    assert search_images(library, source="outputs")["total"] == 3
+    imported = add_image(library, "reference", comicProjectId="project-a")
+    assert [item["id"] for item in search_images(library, source="references", project_id="")["items"]] == [imported["id"]]

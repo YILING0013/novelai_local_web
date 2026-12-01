@@ -78,7 +78,7 @@ export default function InlinePromptInput({ value, onChange, inputRef, inputProp
           onChange(event);
         }}
         placeholder={placeholder}
-        aria-label={placeholder}
+        aria-label={inputProps['aria-label'] || placeholder}
         minRows={minRows}
         maxRows={expandToContent ? undefined : 8}
         spellCheck={false}

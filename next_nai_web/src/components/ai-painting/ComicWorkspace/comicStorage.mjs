@@ -1,15 +1,20 @@
 import { createClientId } from '../../../utils/browserCapabilities.mjs';
 import { ensureComicLayers, getComicRenderItems } from './comicLayers.mjs';
 import { comicElementMatrix, comicElementSvg, loadComicFonts } from './comicElements.mjs';
+import { portableComicPage } from './comicProject.mjs';
+import { readStoredComicProject } from './comicProjectPlanner.mjs';
 
 let databasePromise;
 
 function openComicDatabase() {
   if (!databasePromise) {
     databasePromise = new Promise((resolve, reject) => {
-      const request = indexedDB.open('novelai-comic-workspace', 1);
+      // 第 2 版新增漫画项目；已有页面、模板和草稿原样保留。
+      const request = indexedDB.open('novelai-comic-workspace', 2);
       request.onupgradeneeded = () => {
-        for (const name of ['pages', 'templates', 'drafts']) request.result.createObjectStore(name, { keyPath: 'id' });
+        for (const name of ['pages', 'templates', 'drafts', 'projects']) {
+          if (!request.result.objectStoreNames.contains(name)) request.result.createObjectStore(name, { keyPath: 'id' });
+        }
       };
       request.onsuccess = () => {
         request.result.onversionchange = () => {
@@ -44,23 +49,57 @@ async function writeRecord(storeName, operation, value) {
 }
 
 /**
- * 读取当前浏览器的漫画库，已保存页面按手动顺序排列。
- * @returns {Promise<{pages:Array,templates:Array,draft:object|null,canvasDefaults:object|null}>} 漫画页、自定义模板、上次草稿和新建画布的默认单页尺寸。
+ * 读取当前浏览器的漫画库，已保存页面按手动顺序排列，项目按最近修改排列。
+ * @returns {Promise<{pages:Array,templates:Array,projects:Array,draft:object|null,draftSaved:boolean,canvasDefaults:object|null}>} 漫画页、自定义模板、漫画项目、上次草稿和新建画布的默认单页尺寸。
  */
 export async function loadComicLibrary() {
   const database = await openComicDatabase();
   return new Promise((resolve, reject) => {
-    const transaction = database.transaction(['pages', 'templates', 'drafts'], 'readonly');
+    const transaction = database.transaction(['pages', 'templates', 'drafts', 'projects'], 'readonly');
     const pages = transaction.objectStore('pages').getAll();
     const templates = transaction.objectStore('templates').getAll();
-    const draft = transaction.objectStore('drafts').get('current');
-    const canvasDefaults = transaction.objectStore('drafts').get('canvas-defaults');
-    transaction.oncomplete = () => resolve({
-      pages: pages.result.sort((a, b) => a.order - b.order || a.createdAt - b.createdAt).map(ensureComicLayers),
-      templates: templates.result.sort((a, b) => a.createdAt - b.createdAt),
-      draft: draft.result?.page ? ensureComicLayers(draft.result.page) : null,
-      canvasDefaults: canvasDefaults.result?.size ?? null,
-    });
+    const projects = transaction.objectStore('projects').getAll();
+    const drafts = transaction.objectStore('drafts');
+    const draft = drafts.get('current');
+    const canvasDefaults = drafts.get('canvas-defaults');
+    let oldProjectDraft;
+    draft.onsuccess = () => {
+      if (draft.result) return;
+      // 旧版按项目编号保存草稿；只有尚未使用新版草稿位时才恢复上次编辑的那份。
+      const active = drafts.get('active-project');
+      active.onsuccess = () => { if (active.result) oldProjectDraft = drafts.get(active.result.projectId); };
+    };
+    transaction.oncomplete = () => {
+      try {
+        for (const page of pages.result) if (page.projectBeatId && !page.projectPageId) page.projectPageId = page.projectBeatId;
+        const canvases = new Map(pages.result.map((page) => [page.id, page]));
+        let current = draft.result?.page ?? oldProjectDraft?.result?.page;
+        const saved = canvases.get(current?.id);
+        if (saved && (draft.result?.savedWithLibrary || (oldProjectDraft && (saved.storageRevision || 0) > (current.storageRevision || 0)))) current = saved;
+        if (current?.projectBeatId && !current.projectPageId) current.projectPageId = current.projectBeatId;
+        if (current) canvases.set(current.id, current);
+        const works = projects.result.map((project) => readStoredComicProject(project, canvases)).sort((a, b) => b.updatedAt - a.updatedAt);
+        // 早期画布可能仅在项目页或历史版本中记录归属，按确切的页面编号恢复。
+        const projectIds = new Set(works.map((work) => work.id));
+        const linked = new Map();
+        for (const work of works) for (const entry of work.pages) {
+          for (const id of [entry.comicPageId, ...(entry.versions || [])]) if (id) linked.set(id, work.id);
+        }
+        const withOwner = (sheet) => {
+          const owner = [sheet.projectId, linked.get(sheet.id), sheet.frameTarget?.projectId].find((id) => projectIds.has(id));
+          if (owner) return ensureComicLayers({ ...sheet, projectId: owner });
+          if (sheet.projectId || sheet.frameTarget) return ensureComicLayers({ ...sheet, projectId: null, frameTarget: null, projectPageId: null });
+          return ensureComicLayers(sheet);
+        };
+        resolve({
+          pages: pages.result.sort((a, b) => a.order - b.order || a.createdAt - b.createdAt).map(withOwner),
+          templates: templates.result.sort((a, b) => a.createdAt - b.createdAt),
+          projects: works,
+          draft: current ? withOwner(current) : null, draftSaved: Boolean(draft.result?.savedWithLibrary),
+          canvasDefaults: canvasDefaults.result?.size ?? null,
+        });
+      } catch (error) { reject(error); }
+    };
     transaction.onabort = () => reject(transaction.error || new Error('Comic library transaction aborted.'));
     transaction.onerror = () => reject(transaction.error);
   });
@@ -69,10 +108,11 @@ export async function loadComicLibrary() {
 /**
  * 暂存正在编辑的完整页面，刷新后可继续编辑。
  * @param {object|null} page 当前页面，null 表示清除草稿。
+ * @param {boolean} savedWithLibrary 切到已保存的页面时，刷新后沿用页面库的最新版本。
  * @returns {Promise<void>} 草稿事务提交后完成。
  */
-export async function saveComicDraft(page) {
-  await writeRecord('drafts', 'put', { id: 'current', page: page ? ensureComicLayers(page) : null });
+export async function saveComicDraft(page, savedWithLibrary = false) {
+  await writeRecord('drafts', 'put', { id: 'current', page: page ? ensureComicLayers(page) : null, savedWithLibrary });
 }
 
 /**
@@ -84,27 +124,71 @@ export async function saveComicCanvasDefaults(size) {
   await writeRecord('drafts', 'put', { id: 'canvas-defaults', size });
 }
 
+// 只比较派单状态，避免每次保存都复制或比较整幅原图。
+function drawingState(drawing) {
+  if (!drawing) return '';
+  return JSON.stringify([drawing.revision, drawing.mode, Object.entries(drawing.units).map(([key, unit]) =>
+    [key, unit.taskId, unit.status, unit.receipt?.jobId])]);
+}
+
 /**
  * 保存漫画页，新页面放到列表末尾；传入 order 可调整已有页顺序。
  * @param {object} page 页面及可选的 order 顺序号。
+ * @param {object} options 可在同一事务关联项目或当前草稿。绘图时传入开始修改前的状态，识别其他标签已受理的订单。
  * @returns {Promise<object>} 含最终顺序号和保存时间的页面。
  */
-export async function saveComicPage(page) {
+export async function saveComicPage(page, { project, draft = false, baseDrawing = page.projectDrawing, resultTaskId, update } = {}) {
   const database = await openComicDatabase();
   return new Promise((resolve, reject) => {
-    const transaction = database.transaction('pages', 'readwrite');
+    const transaction = database.transaction(['pages', ...(project ? ['projects'] : []), ...(draft ? ['drafts'] : [])], 'readwrite');
     const store = transaction.objectStore('pages');
     const request = store.getAll();
     let saved;
     request.onsuccess = () => {
       const existing = request.result.find((item) => item.id === page.id);
+      if (existing && drawingState(existing.projectDrawing) !== drawingState(baseDrawing)) {
+        // 晚到的原图只允许并回原任务；过时的编辑页和重复派单不能覆盖较新的回执。
+        if (resultTaskId && update && Object.values(existing.projectDrawing?.units || {}).some((unit) => unit.taskId === resultTaskId)) {
+          page = update(existing);
+        } else {
+          transaction.abort();
+          reject(new Error('另一页面已更新绘图进度，请刷新后继续。 / Drawing progress changed in another tab. Reload to continue.'));
+          return;
+        }
+      }
       const order = page.order ?? existing?.order ?? Math.max(-1, ...request.result.map((item) => item.order)) + 1;
       saved = { ...ensureComicLayers(page), order, updatedAt: Date.now() };
       store.put(saved);
+      if (project) transaction.objectStore('projects').put(project);
+      if (draft) transaction.objectStore('drafts').put({ id: 'current', page: saved, savedWithLibrary: true });
     };
     transaction.oncomplete = () => resolve(saved);
     transaction.onabort = () => reject(transaction.error || new Error('Comic page save aborted.'));
     transaction.onerror = () => reject(transaction.error);
+  });
+}
+
+/**
+ * 交换两个相邻画布的顺序，一起提交，保留其他标签刚保存的画布内容。
+ * @param {string} id 要移动的画布编号。
+ * @param {string} neighborId 同一页面库中的相邻画布编号。
+ * @param {string|null} projectId 当前画布已确认的项目归属，旧画布可能只在项目记录里保存此信息。
+ * @returns {Promise<Array>} 两张画布交换后的存储记录。
+ */
+export async function swapComicPageOrder(id, neighborId, projectId) {
+  const database = await openComicDatabase();
+  return new Promise((resolve, reject) => {
+    const tx = database.transaction('pages', 'readwrite');
+    const store = tx.objectStore('pages');
+    const left = store.get(id), right = store.get(neighborId);
+    let moved;
+    right.onsuccess = () => {
+      if (!left.result || !right.result) { tx.abort(); return; }
+      moved = [{ ...left.result, projectId, order: right.result.order }, { ...right.result, projectId, order: left.result.order }];
+      moved.forEach((sheet) => store.put(sheet));
+    };
+    tx.oncomplete = () => resolve(moved);
+    tx.onabort = tx.onerror = () => reject(tx.error || new Error('Comic page reorder aborted.'));
   });
 }
 
@@ -114,7 +198,57 @@ export async function saveComicPage(page) {
  * @returns {Promise<void>} 删除事务提交后完成。
  */
 export async function deleteComicPage(id) {
-  await writeRecord('pages', 'delete', id);
+  const database = await openComicDatabase();
+  await new Promise((resolve, reject) => {
+    const transaction = database.transaction(['pages', 'drafts'], 'readwrite');
+    transaction.objectStore('pages').delete(id);
+    const drafts = transaction.objectStore('drafts');
+    const current = drafts.get('current');
+    // 用空草稿覆盖旧页，刷新时也不会重新载入旧版的项目草稿位。
+    current.onsuccess = () => { if (current.result?.page?.id === id) drafts.put({ id: 'current', page: null }); };
+    transaction.oncomplete = resolve;
+    transaction.onabort = () => reject(transaction.error || new Error('Comic page deletion aborted.'));
+    transaction.onerror = () => reject(transaction.error);
+  });
+}
+
+/**
+ * 保存漫画项目（故事设定、角色卡、章节、页面节拍与对话记录）。
+ * @param {object} project 完整项目。
+ * @returns {Promise<object>} 已保存的项目。
+ */
+export async function saveComicProject(project) {
+  return writeRecord('projects', 'put', project);
+}
+
+/**
+ * 删除漫画项目本身；属于该项目的画布页保留在页面库中。
+ * @param {string} id 项目编号。
+ * @returns {Promise<void>} 删除事务提交后完成。
+ */
+export async function deleteComicProject(id) {
+  const database = await openComicDatabase();
+  await new Promise((resolve, reject) => {
+    const tx = database.transaction(['projects', 'pages', 'drafts', 'templates'], 'readwrite');
+    tx.objectStore('projects').delete(id);
+    for (const name of ['pages', 'drafts', 'templates']) {
+      const request = tx.objectStore(name).openCursor();
+      request.onsuccess = () => {
+        const cursor = request.result;
+        if (!cursor) return;
+        const record = cursor.value;
+        const sheet = name === 'drafts' ? record.page : record;
+        if (sheet?.projectId === id) {
+          const independent = { ...sheet, projectId: null };
+          if (name !== 'templates') { independent.projectPageId = null; independent.frameTarget = null; }
+          cursor.update(name === 'drafts' ? { ...record, page: independent } : independent);
+        }
+        cursor.continue();
+      };
+    }
+    tx.oncomplete = resolve;
+    tx.onabort = tx.onerror = () => reject(tx.error || new Error('Comic project deletion aborted.'));
+  });
 }
 
 /**
@@ -137,16 +271,25 @@ export async function deleteComicTemplate(id) {
 
 /**
  * 将已验证的项目作为新副本一次性导入，保留原漫画库和导入前尚未保存的页面。
- * @param {{pages:Array,templates:Array,activePageId:string}} project 完整项目编辑数据。
+ * @param {{pages:Array,templates:Array,projects?:Array,activePageId:string}} project 完整项目编辑数据，可含漫画项目。
  * @param {object|null} currentPage 导入前需要保留的当前草稿。
- * @returns {Promise<{pages:Array,templates:Array,draft:object}>} 事务提交后的漫画库及打开的导入页面。
+ * @param {string|null} targetProjectId 仅导入独立画布包时，新副本归入当前打开的项目。
+ * @returns {Promise<{pages:Array,templates:Array,projects:Array,draft:object}>} 事务提交后的漫画库、新导入的漫画项目及打开的导入页面。
  */
-export async function importComicProject(project, currentPage = null) {
+export async function importComicProject(project, currentPage = null, targetProjectId = null) {
   const database = await openComicDatabase();
   return new Promise((resolve, reject) => {
-    const transaction = database.transaction(['pages', 'templates', 'drafts'], 'readwrite');
+    const transaction = database.transaction(['pages', 'templates', 'drafts', 'projects'], 'readwrite');
     const pageStore = transaction.objectStore('pages');
     const templateStore = transaction.objectStore('templates');
+    // 页面和漫画项目都换成新编号，项目里的页面关联随之改写，重复导入不会互相覆盖。
+    const projectIds = new Map((project.projects || []).map((item) => [item.id, createClientId()]));
+    const linkedOwners = new Map();
+    for (const work of project.projects || []) for (const entry of work.pages) {
+      for (const id of [entry.comicPageId, ...(entry.versions || [])]) if (id) linkedOwners.set(id, work.id);
+    }
+    const pageIds = new Map(project.pages.map((page) => [page.id, createClientId()]));
+    const templateIds = new Map(project.templates.map((item) => [item.id, createClientId()]));
     const existingPages = pageStore.getAll();
     const existingTemplates = templateStore.getAll();
     let result;
@@ -162,17 +305,27 @@ export async function importComicProject(project, currentPage = null) {
       let draft;
       for (const page of project.pages) {
         // 新页面编号避免重复导入覆盖原作，也不会接收旧页面尚未结束的生成结果。
-        const copy = { ...page, id: createClientId(), order: nextOrder++, updatedAt: Date.now() };
+        const copy = { ...portableComicPage(page, pageIds.get(page.id)), order: nextOrder++, updatedAt: Date.now() };
+        const owner = projectIds.get(page.projectId) || projectIds.get(linkedOwners.get(page.id)) || projectIds.get(page.frameTarget?.projectId);
+        for (const sheet of [copy, copy.aiWorkflow?.referenceSnapshot].filter(Boolean)) {
+          sheet.projectId = owner || (projectIds.size ? null : targetProjectId);
+          if (sheet.frameTarget) sheet.frameTarget = sheet.projectId ? { ...sheet.frameTarget, projectId: sheet.projectId } : null;
+          sheet.panels = sheet.panels.map((frame) => frame.sourceTemplateId && templateIds.has(frame.sourceTemplateId)
+            ? { ...frame, sourceTemplateId: templateIds.get(frame.sourceTemplateId) } : frame);
+        }
         pages.push(copy); pageStore.add(copy);
         if (page.id === project.activePageId) draft = copy;
       }
       const templates = [...existingTemplates.result];
       for (const template of project.templates) {
-        const copy = { ...template, id: createClientId() };
+        const copy = { ...template, id: templateIds.get(template.id), ...(template.projectId && { projectId: projectIds.get(template.projectId) ?? null }) };
         templates.push(copy); templateStore.add(copy);
       }
-      transaction.objectStore('drafts').put({ id: 'current', page: draft });
-      result = { pages, templates, draft };
+      const projects = (project.projects || []).map((item) => ({ ...item, id: projectIds.get(item.id), updatedAt: Date.now(),
+        pages: item.pages.map((entry) => ({ ...entry, comicPageId: pageIds.get(entry.comicPageId) ?? null, versions: (entry.versions || []).map((id) => pageIds.get(id)).filter(Boolean) })) }));
+      for (const item of projects) transaction.objectStore('projects').add(item);
+      if (draft) transaction.objectStore('drafts').put({ id: 'current', page: draft, savedWithLibrary: true });
+      result = { pages, templates, projects, draft };
     };
     transaction.oncomplete = () => resolve(result);
     transaction.onabort = () => reject(transaction.error || new Error('Comic project import aborted.'));
@@ -275,12 +428,25 @@ export async function renderComicPage(page) {
 export async function exportComicZip(pages) {
   const { default: JSZip } = await import('jszip');
   const archive = new JSZip();
-  for (let index = 0; index < pages.length; index += 1) {
-    const canvas = await renderComicPage(pages[index]);
-    const blob = await new Promise((resolve, reject) => {
-      canvas.toBlob((result) => result ? resolve(result) : reject(new Error('Unable to export a comic page.')), 'image/png');
-    });
-    archive.file(`${String(index + 1).padStart(3, '0')}.png`, await blob.arrayBuffer());
+  let number = 1;
+  for (const page of pages) {
+    const canvas = await renderComicPage(page);
+    const sides = page.projectSpread ? (page.readingDirection === 'rtl' ? ['right', 'left'] : ['left', 'right']) : ['full'];
+    for (const side of sides) {
+      let output = canvas;
+      if (side !== 'full') {
+        const split = Math.floor(canvas.width / 2);
+        const x = side === 'right' ? split : 0;
+        output = document.createElement('canvas');
+        output.width = side === 'right' ? canvas.width - split : split;
+        output.height = canvas.height;
+        output.getContext('2d').drawImage(canvas, x, 0, output.width, output.height, 0, 0, output.width, output.height);
+      }
+      const blob = await new Promise((resolve, reject) => {
+        output.toBlob((result) => result ? resolve(result) : reject(new Error('Unable to export a comic page.')), 'image/png');
+      });
+      archive.file(`${String(number++).padStart(3, '0')}.png`, await blob.arrayBuffer());
+    }
   }
   return archive.generateAsync({ type: 'blob', compression: 'STORE' });
 }

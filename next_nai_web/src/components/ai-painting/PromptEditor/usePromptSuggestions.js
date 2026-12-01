@@ -60,6 +60,7 @@ export default function usePromptSuggestions({ value, onChange, onChoose, inputR
   const compositionStartText = useRef(null);
   const lastInput = useRef(null);
   const requestRef = useRef(null);
+  const popperRef = useRef(null);
 
   const close = () => {
     requestRef.current?.abort();
@@ -156,7 +157,7 @@ export default function usePromptSuggestions({ value, onChange, onChoose, inputR
 
   const open = enabled && context?.text === value && (loading || error || context?.command || tags.length > 0);
   return {
-    open: Boolean(open), anchor: context?.anchor, tags, loading, error, suggestionLayout, suggestionTextLayout,
+    open: Boolean(open), anchor: context?.anchor, popperRef, tags, loading, error, suggestionLayout, suggestionTextLayout,
     activeIndex, setActiveIndex, listId, choose, close, updateFromInput,
     inputProps: {
       id: `${listId}-input`,
@@ -175,7 +176,8 @@ export default function usePromptSuggestions({ value, onChange, onChoose, inputR
       onContextMenu: close,
       onCopy: close,
       onCut: close,
-      onScroll: close,
+      // 换行和软键盘会让输入框自动滚动，当前词没变时只需让候选框跟随光标。
+      onScroll: () => { void popperRef.current?.update(); },
       onBlur: close,
       onCompositionStart: (event) => {
         compositionStartText.current = event.target.value;

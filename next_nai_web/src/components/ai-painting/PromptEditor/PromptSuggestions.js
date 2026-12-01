@@ -30,6 +30,7 @@ export default function PromptSuggestions({ suggestions }) {
     <Popper data-suggestion-popup=""
       open={open}
       anchorEl={anchor}
+      popperRef={suggestions.popperRef}
       placement="bottom-start"
       modifiers={modifiers}
       sx={{

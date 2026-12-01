@@ -136,3 +136,18 @@ def test_comic_plan_upstream_errors_are_explicit_and_only_401_clears_session(cli
     assert response.get_json()["code"] == code
     assert len(calls) == (2 if failure == "json" else 1)
     assert client.get("/api/session").get_json()["authenticated"] is (failure != "unauthorized")
+
+
+def test_project_stage_uses_active_account_and_returns_structured_result(client, fake_client, monkeypatch):
+    """项目立项使用当前订阅可用的模型，原样保留助手返回的结构化数据。"""
+    csrf = login(client)
+    payload = {"modelField": "extractModel", "system": "整理人物", "input": {"source": "遇见旧友"},
+               "schema": {"type": "object", "properties": {"characters": {"type": "array"}}}}
+    def complete(token, body, correlation_id):
+        assert body["model"] == "glm-4-6"
+        assert json.loads(body["messages"][1]["content"]) == payload["input"]
+        return '```json\n{"characters":["旅人"]}\n```'
+    monkeypatch.setattr(fake_client, "chat_completion", complete, raising=False)
+    response = client.post("/api/comic/complete", json=payload, headers={"Origin": ORIGIN, "X-CSRF-Token": csrf})
+    assert response.status_code == 200
+    assert response.get_json() == {"result": {"characters": ["旅人"]}}

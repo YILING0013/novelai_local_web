@@ -147,7 +147,7 @@ export function AndroidUpdateProvider({ children }) {
         </Stack>
       </DialogContent>
       <DialogActions disableSpacing sx={{ flexDirection: { xs: 'column', sm: 'row' }, alignItems: { xs: 'stretch', sm: 'center' }, gap: 1 }}>
-        <Button component="a" href="https://github.com/YILING0013/novelai_local_web/releases">
+        <Button component="a" href="https://github.com/Larissafro/novelai_local_web/releases">
             {zh ? 'GitHub 发布记录' : 'GitHub releases'}
           </Button>
         <Button onClick={close}>{zh ? '关闭' : 'Close'}</Button>

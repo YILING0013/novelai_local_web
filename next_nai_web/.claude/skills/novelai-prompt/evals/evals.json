@@ -1,0 +1,23 @@
+{
+  "skill_name": "novelai-prompt",
+  "evals": [
+    {
+      "id": 1,
+      "prompt": "帮我写一张 NovelAI V5 的图：两个女孩在樱花树下，黑长直的学姐从背后抱住金色短发的学妹，学妹红着脸回头，校服，傍晚逆光。用多角色框。",
+      "expected_output": "主提示词含 2girls、场景、光影与镜头；两个角色框以 girl 开头，分别写外观与服装；用 source#hug / target#hug 表示主动和被动；坐标拉开但相邻；服装主色区分，必要时角色负面框写对方特征。",
+      "files": []
+    },
+    {
+      "id": 2,
+      "prompt": "把这串 NAI 标签改成适合 V5 Curated 的版本，并加上一句对白“今天也辛苦了”：artist:ningen mame, {{1girl}}, maid, holding tray, cafe, no text, upper body, black shoes",
+      "expected_output": "保留画师串；删除与对白冲突的 no text；删除 upper body 下看不见的 black shoes；对白写进 Text: 块并放在最后；说明 Curated 的 374 字符文字上限；权重不过度叠加。",
+      "files": []
+    },
+    {
+      "id": 3,
+      "prompt": "用 NovelAI V5 一次生成一整页 4 格日漫，从右到左阅读：雨天校门口女孩等雨，男孩撑伞跑来。给我主提示词和每个角色框。",
+      "expected_output": "先写整页结构（格数、行列、阅读方向、格间距），再逐格写镜头与内容；每次出场一个角色框并写明所在格；对白按阅读顺序列在 Text: 中，拟声词单独成句不进气泡；不包含 no text。",
+      "files": []
+    }
+  ]
+}

@@ -19,8 +19,7 @@ const defaults = { provider: 'openai', baseUrl: protocols[0][2], model: '', stor
  * @param {object} props 浏览器客户端、账号、语言及保存后的回调。
  * @returns {React.ReactElement} Provider 设置按钮和按需挂载的弹窗。
  */
-export function ComicProviderControl({ language, disabled, compact, onChange }) {
-  const [phase, setPhase] = useState('closed');
+export function ComicProviderControl({ language, disabled, compact, onChange, phase, setPhase }) {
   return <>
     <Button size="small" startIcon={<SettingsOutlined />} disabled={disabled} aria-expanded={phase === 'open'}
       onClick={() => { if (phase === 'closed') setPhase('open'); }} sx={{ minHeight: compact ? 44 : 32, flexShrink: 0, px: 1 }}>
@@ -66,7 +65,7 @@ export default function ComicLLMSettings({ open, language, disabled, onClose, on
     setLoading(true);
     apiClient.request('/comic/llm-settings').then((result) => {
       if (!active) return;
-      setConfiguration(result.configuration); setSaved(result.configuration); setSelectedId(result.configuration.activeProviderId); onChange(result.settings); setLoading(false);
+      setConfiguration(result.configuration); setSaved(result.configuration); setSelectedId(result.configuration.activeProviderId); onChange(result.settings, result.hasApiKey); setLoading(false);
     }).catch((cause) => { if (active) { setError(cause.data?.message || cause.data?.error || cause.message); setLoading(false); } })
       .finally(() => { if (active) setLoading(false); });
     return () => { active = false; };
@@ -93,7 +92,7 @@ export default function ComicLLMSettings({ open, language, disabled, onClose, on
         configuration: { ...configuration, providers: configuration.providers.map(({ id, name, enabled, settings: values }) => ({ id, name, enabled, settings: values })) }, credentials,
       } });
       setConfiguration(result.configuration); setSaved(result.configuration); setCredentials({});
-      onChange(result.settings); setNotice(w('已保存', 'Saved'));
+      onChange(result.settings, result.hasApiKey); setNotice(w('已保存', 'Saved'));
     } catch (cause) { setError(cause.data?.message || cause.data?.error || cause.message); }
     finally { setBusy(false); }
   }

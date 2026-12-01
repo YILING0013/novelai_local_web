@@ -111,6 +111,7 @@ function buildGenerationRequest(params) {
     }
   }
 
+  if (params.comicProjectId) requestBody.comicProjectId = params.comicProjectId;
   if (params.batch_id) requestBody.batch_id = params.batch_id;
   if (Number.isInteger(params.index)) requestBody.index = params.index;
   if (Number.isInteger(params.batch_size)) requestBody.batch_size = params.batch_size;

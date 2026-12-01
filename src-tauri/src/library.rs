@@ -79,8 +79,11 @@ pub fn import(
     let (meta, document) = inspect(&pic, bytes, format);
     let (mut params, bindings) = crate::metadata::parameters(&document);
     let paths = bindings.iter().map(|v| &v["path"]).collect::<Vec<_>>();
+    // 图库项目归属只来自本机索引；外部 PNG 可能带有另一份资料库的项目号。
+    let index_parameters = params.as_object_mut().unwrap();
+    index_parameters.remove("comicProjectId");
     if let Some(m) = extra["parameters"].as_object() {
-        params.as_object_mut().unwrap().extend(m.clone())
+        index_parameters.extend(m.clone())
     }
     params["width"] = json!(w);
     params["height"] = json!(h);
@@ -418,11 +421,21 @@ pub fn handle(core: &Core, method: &str, path: &[&str], q: &Query, b: &V) -> Res
                 "style_prompt",
                 "negative_prompt",
                 "group_id",
-                "parameters",
             ] {
                 if let Some(v) = b.get(k) {
                     item[k] = v.clone();
                 }
+            }
+            if let Some(parameters) = b.get("parameters") {
+                let mut edited = parameters
+                    .as_object()
+                    .ok_or_else(|| Fault::bad("Image parameters must be an object."))?
+                    .clone();
+                edited.remove("comicProjectId");
+                if let Some(owner) = item["parameters"].get("comicProjectId") {
+                    edited.insert("comicProjectId".into(), owner.clone());
+                }
+                item["parameters"] = V::Object(edited);
             }
             item["updated_at"] = json!(now());
             put(&db, "image", key, &item)?;

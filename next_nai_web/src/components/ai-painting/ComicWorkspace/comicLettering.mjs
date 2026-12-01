@@ -7,10 +7,10 @@ import { comicAIImagePlacement } from './comicAI.mjs';
  * @param {number} sectionId 单页或双页中的目标区。
  * @param {object} image 实际生成图片及其原始像素尺寸。
  * @param {object} result 本地文字重建结果，未去字的待核对块不创建重复文字。
+ * @param {object} placement 底图在画布上的放置参数；默认采用整页图的放置方式。
  * @returns {Array<object>} 可保存、导出和继续编辑的独立文字元素。
  */
-export function buildComicLetteringElements(page, sectionId, image, result) {
-  const placement = comicAIImagePlacement(page, sectionId, image);
+export function buildComicLetteringElements(page, sectionId, image, result, placement = comicAIImagePlacement(page, sectionId, image)) {
   // 仅抹除的区域已写入干净底图，不额外创建空文字层。
   return result.blocks.filter((block) => block.applied && block.text.trim()).map((block) => {
     const bounds = block.layoutBounds || block.bounds;

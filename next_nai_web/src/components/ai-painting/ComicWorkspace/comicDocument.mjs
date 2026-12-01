@@ -11,6 +11,17 @@ export const COMIC_LAYOUTS = {
   spreadLandscape: { name: { zh: '双行', en: 'Stacked pages' }, width: 1280, height: 1792, sections: 2, sectionWidth: 1280, sectionHeight: 896 },
 };
 
+/**
+ * 判断当前页是否还能还原到指定的编辑快照。绘图状态更新后，旧快照可能没有已付费原单的回执或原图。
+ * @param {object} current 正在编辑的页面。
+ * @param {object} snapshot 撤销、重做或手势开始时的页面。
+ * @returns {boolean} 两者属于同一画布和同一轮绘图保存状态时返回 true。
+ */
+export function canRestoreComicPageSnapshot(current, snapshot) {
+  return current.id === snapshot.id && current.projectDrawing === snapshot.projectDrawing
+    && current.projectPlanRevision === snapshot.projectPlanRevision;
+}
+
 const rectangle = (x, y, width, height) => [
   { x, y }, { x: x + width, y }, { x: x + width, y: y + height }, { x, y: y + height },
 ];
@@ -253,7 +264,13 @@ function isUsablePolygon(points, minimumSize = 12) {
   return true;
 }
 
-function clipToBounds(points, bounds) {
+/**
+ * 裁出画框落在指定画布区域内的轮廓，用于分镜排版和模型的构图参考。
+ * @param {Array<{x:number,y:number}>} points 画框顶点。
+ * @param {object} bounds 裁剪矩形。
+ * @returns {Array<{x:number,y:number}>} 裁剪后的顶点，完全在框外时为空。
+ */
+export function clipToBounds(points, bounds) {
   const border = rectangle(bounds.x, bounds.y, bounds.width, bounds.height);
   return border.reduce((result, start, index) => clipPolygon(result, start, border[(index + 1) % border.length], 0, 1), points);
 }
@@ -270,6 +287,7 @@ function clipToBounds(points, bounds) {
 export function applyTemplate(page, templateId, section = 0, customTemplates = [], targetLayerId) {
   const template = [...COMIC_TEMPLATES, ...customTemplates].find((item) => item.id === templateId);
   if (!template) throw new Error('Comic template not found');
+  const source = customTemplates.includes(template) ? { sourceTemplateId: template.id } : {};
   const ready = ensureComicLayers(page);
   const editableLayers = ready.layers.filter((layer) => layer.visible && !layer.locked && (targetLayerId ? layer.id === targetLayerId : ['panels', 'overlays'].includes(layer.kind)));
   if (!editableLayers.length) return page;
@@ -282,7 +300,7 @@ export function applyTemplate(page, templateId, section = 0, customTemplates = [
     const layer = targetLayerId ? editableLayers[0] : preferred || editableLayers.at(-1);
     if (!editableIds.has(layer.id)) return [];
     const points = item.points.map((point) => ({ x: Math.max(bounds.x, Math.min(bounds.x + bounds.width, content.x + point.x * content.width)), y: Math.max(bounds.y, Math.min(bounds.y + bounds.height, content.y + point.y * content.height)) }));
-    return [{ id: createClientId(), type: item.type || 'regular', layerId: layer.id, section: item.type === 'overlay' ? -1 : section, ...(item.type === 'overlay' ? { templateSection: section } : {}), points: template.gutter ? insetPolygon(points, template.gutter * templateScale / 2, page.layoutVersion === 2 ? content : undefined) : points, borderWidth: item.borderWidth, image: null, task: null }];
+    return [{ id: createClientId(), ...source, type: item.type || 'regular', layerId: layer.id, section: item.type === 'overlay' ? -1 : section, ...(item.type === 'overlay' ? { templateSection: section } : {}), points: template.gutter ? insetPolygon(points, template.gutter * templateScale / 2, page.layoutVersion === 2 ? content : undefined) : points, borderWidth: item.borderWidth, image: null, task: null }];
   });
   const sourceOverlays = new Set(template.panels.filter((panel) => panel.type === 'overlay').map((panel) => panel.sourcePanelId));
   const regular = [...ready.panels.filter((panel) => panel.type !== 'overlay' && (panel.section !== section || !editableIds.has(panel.layerId))), ...panels.filter((panel) => panel.type !== 'overlay')].sort((a, b) => a.section - b.section);
@@ -578,14 +596,15 @@ export function convertPanelType(panel, type, page, section = 0) {
 }
 
 /**
- * 将图像居中铺满画框，保留原图尺寸供展开裁剪时缩放和平移。
+ * 将图像居中放入画框，保留原图尺寸供后续缩放和平移。
  * @param {object} panel 目标画框。
  * @param {{dataUrl:string,width:number,height:number}} image 原图数据及实际宽高。
+ * @param {'cover'|'contain'} fit 手动放图默认铺满；逐格生成完整放入画框外接矩形。
  * @returns {object} 带页面绝对位置 x/y 和缩放 scale 的图像记录。
  */
-export function fitPanelImage(panel, image) {
+export function fitPanelImage(panel, image, fit = 'cover') {
   const bounds = panelBounds(panel);
-  const scale = Math.max(bounds.width / image.width, bounds.height / image.height);
+  const scale = (fit === 'contain' ? Math.min : Math.max)(bounds.width / image.width, bounds.height / image.height);
   return { ...image, scale, x: bounds.x + (bounds.width - image.width * scale) / 2, y: bounds.y + (bounds.height - image.height * scale) / 2 };
 }
 
@@ -601,7 +620,8 @@ export function createComicTemplate(page, section, name) {
   const content = comicContentBounds(page, section);
   const templateScale = (content.x - bounds.x) / PAGE_MARGIN;
   return {
-    id: createClientId(), name: typeof name === 'string' ? { zh: name, en: name } : name, gutter: 0, custom: true,
+    id: createClientId(), ...(page.projectId ? { projectId: page.projectId } : {}),
+    name: typeof name === 'string' ? { zh: name, en: name } : name, gutter: 0, custom: true,
     orientation: bounds.height > bounds.width ? 'portrait' : 'landscape', createdAt: Date.now(),
     panels: page.panels.flatMap((panel) => {
       if (panel.type !== 'overlay' && panel.section !== section) return [];

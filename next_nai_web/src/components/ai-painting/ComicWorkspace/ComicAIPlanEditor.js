@@ -1,6 +1,7 @@
 "use client";
 
 import { useEffect, useRef, useState } from 'react';
+import { ComicPromptField, ComicPromptText } from './ComicPrompt';
 import { Accordion, AccordionDetails, AccordionSummary, Box, Chip, Divider, MenuItem, Stack, TextField, Typography } from '@mui/material';
 import { ExpandMore } from '@mui/icons-material';
 
@@ -14,8 +15,7 @@ const LABELS = {
     promptHint: '角色固定外观会带入每次出场，画面提示可继续描述镜头、动作和场景。台词在下方统一编辑：入镜对白加入对应角色，画外音、旁白和拟声词加入整页提示。',
     completePromptHint: '下方每次出场提示是完整生图内容；角色外观供核对，换装、发型和动作请在对应出场提示中修改。台词在下方统一编辑。',
     previewHint: '位置示意用于编排参考，最终生成图会完整放回漫画页。', emptyDialogue: '此分镜没有对白。',
-    storyDraft: '第一阶段故事原文（只读）', storyDraftHint: '保留第一阶段写出的故事，供核对后续人物与分镜。下方编排的修改不会改变此原文。',
-    visualStyle: '画师与画风（提取结果）', writing: '故事', extracting: '画风与人物', formatting: '漫画分镜',
+    storyDraft: '本页节拍', visualStyle: '画风',
   },
   en: {
     overview: 'Story overview', page: 'Page ', pageEnd: '', panel: 'Panel', scene: 'Scene', appearance: 'Character appearance',
@@ -26,8 +26,7 @@ const LABELS = {
     promptHint: 'Each appearance includes the character’s fixed visual description. Use visual prompts for framing, action, and scenery. Edit dialogue below: visible speakers use their character prompt; off-screen speech, narration, and sound effects use the page prompt.',
     completePromptHint: 'Each appearance prompt below is the complete image prompt. The character description is a reference; edit that appearance prompt to change clothing, hairstyle or action. Edit dialogue below.',
     previewHint: 'Positions guide composition. The complete generated image is placed back on the comic page.', emptyDialogue: 'This panel has no dialogue.',
-    storyDraft: 'Stage 1 story (read-only)', storyDraftHint: 'The original story is retained for reviewing the characters and panels. Edits below do not change it.',
-    visualStyle: 'Artists and style (extracted)', writing: 'Story', extracting: 'Style and characters', formatting: 'Comic panels',
+    storyDraft: 'Page beat', visualStyle: 'Style',
   },
 };
 
@@ -67,9 +66,9 @@ export default function ComicAIPlanEditor({ plan, onChange, referenceSections = 
     return <Box key={instance.id} ref={selectedControl?.sectionId === section.id && selectedControl?.instanceId === instance.id ? selectedRef : null} sx={{ p: 1, border: 1, borderColor: selectedControl?.sectionId === section.id && selectedControl?.instanceId === instance.id ? 'primary.main' : 'divider', borderRadius: 1 }}>
       <Stack spacing={1.25}>
         <Typography variant="body2" fontWeight={600}>{instanceNumber} · {character?.name || c.scene}</Typography>
-        {character && <Typography variant="caption" color="text.secondary">{c.appearance}：{character.appearance}</Typography>}
-        <TextField label={c.instancePrompt} value={instance.prompt} onChange={(event) => updateItem(section, 'instances', instance.id, { prompt: event.target.value })} disabled={disabled} multiline minRows={3} fullWidth size="small" inputProps={{ 'aria-label': `${instanceLabel} ${c.instancePrompt}` }} />
-        <TextField label={c.negativePrompt} value={instance.negativePrompt} onChange={(event) => updateItem(section, 'instances', instance.id, { negativePrompt: event.target.value })} disabled={disabled} multiline fullWidth size="small" inputProps={{ 'aria-label': `${instanceLabel} ${c.negativePrompt}` }} />
+        {character && <Typography component="div" variant="caption" color="text.secondary">{c.appearance}<ComicPromptText text={character.appearance} /></Typography>}
+        <ComicPromptField label={c.instancePrompt} value={instance.prompt} onChange={(event) => updateItem(section, 'instances', instance.id, { prompt: event.target.value })} disabled={disabled} multiline minRows={3} fullWidth size="small" inputProps={{ 'aria-label': `${instanceLabel} ${c.instancePrompt}` }} />
+        <ComicPromptField label={c.negativePrompt} value={instance.negativePrompt} onChange={(event) => updateItem(section, 'instances', instance.id, { negativePrompt: event.target.value })} disabled={disabled} multiline fullWidth size="small" inputProps={{ 'aria-label': `${instanceLabel} ${c.negativePrompt}` }} />
         <Box sx={{ display: 'flex', flexWrap: 'wrap', alignItems: 'start', gap: 1 }}>
           {['x', 'y'].map((axis) => {
             const key = `${section.id}:${instance.id}:${axis}`;
@@ -97,37 +96,32 @@ export default function ComicAIPlanEditor({ plan, onChange, referenceSections = 
     return instance ? renderInstance(section, instance) : null;
   }
 
+  // 平铺展示：页面与分镜只用标题和分隔线区分，不再层层套边框。
   return <Stack spacing={1.5}>
-    {plan.storyDraft && <Accordion disableGutters variant="outlined" sx={{ '&:before': { display: 'none' } }}>
-      <AccordionSummary expandIcon={<ExpandMore />}><Typography variant="body2">{c.storyDraft}</Typography></AccordionSummary>
-      <AccordionDetails>
-        <Typography component="div" variant="body2" sx={{ mt: 1, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 420, overflowY: 'auto' }}>{plan.storyDraft}</Typography>
-      </AccordionDetails>
-    </Accordion>}
-    {plan.visualStyle && <Accordion disableGutters variant="outlined" sx={{ '&:before': { display: 'none' } }}>
-      <AccordionSummary expandIcon={<ExpandMore />}><Typography variant="body2">{c.visualStyle}</Typography></AccordionSummary>
-      <AccordionDetails>
-        <Typography component="div" variant="body2" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere' }}>{plan.visualStyle}</Typography>
-      </AccordionDetails>
-    </Accordion>}
+    {plan.storyDraft && <Box>
+      <Typography variant="caption" color="text.secondary">{c.storyDraft}</Typography>
+      <Typography component="div" variant="body2" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', maxHeight: 240, overflowY: 'auto' }}>{plan.storyDraft}</Typography>
+    </Box>}
+    {plan.visualStyle && <Box>
+      <Typography variant="caption" color="text.secondary">{c.visualStyle}</Typography>
+      <Typography component="div" variant="body2" sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', fontFamily: 'ui-monospace, Consolas, monospace', fontSize: 12 }}><ComicPromptText text={plan.visualStyle} /></Typography>
+    </Box>}
     <TextField label={c.overview} value={plan.summary} onChange={(event) => onChange({ ...plan, summary: event.target.value })} disabled={disabled} multiline minRows={2} fullWidth size="small" />
     {plan.sections.map((section, sectionIndex) => {
       const references = referenceSections.find((reference) => reference.id === section.id)?.referencePanels || [];
       const pageLabel = `${c.page}${sectionIndex + 1}${c.pageEnd}`;
-      return <Accordion key={section.id} defaultExpanded disableGutters variant="outlined" sx={{ borderRadius: 1, '&:before': { display: 'none' } }}>
-        <AccordionSummary expandIcon={<ExpandMore />}>
-          <Stack direction="row" alignItems="center" flexWrap="wrap" gap={1}>
-            <Typography fontWeight={600}>{pageLabel}</Typography>
-            <Typography variant="caption" color="text.secondary">{section.width} × {section.height}</Typography>
-            <Chip size="small" variant="outlined" label={`${references.length ? c.reference : c.free} · ${section.panels.length}`} />
-            <Chip size="small" variant="outlined" label={`${c.instance} · ${section.instances.length}`} />
-          </Stack>
-        </AccordionSummary>
-        <AccordionDetails sx={{ pt: 0 }}>
+      return <Box key={section.id} component="section" aria-label={pageLabel}>
+        <Stack direction="row" alignItems="center" flexWrap="wrap" gap={1} sx={{ py: 1, borderTop: 1, borderColor: 'divider' }}>
+          <Typography fontWeight={600}>{pageLabel}</Typography>
+          <Typography variant="caption" color="text.secondary">{section.width} × {section.height}</Typography>
+          <Chip size="small" variant="outlined" label={`${references.length ? c.reference : c.free} · ${section.panels.length}`} />
+          <Chip size="small" variant="outlined" label={`${c.instance} · ${section.instances.length}`} />
+        </Stack>
+        <Box>
           <Stack spacing={2}>
             <Stack spacing={1.5}>
-              <TextField label={c.globalPrompt} value={section.globalPrompt} onChange={(event) => updateSection(section.id, { globalPrompt: event.target.value })} disabled={disabled} multiline minRows={3} fullWidth size="small" />
-              <TextField label={c.negativePrompt} value={section.negativePrompt} onChange={(event) => updateSection(section.id, { negativePrompt: event.target.value })} disabled={disabled} multiline fullWidth size="small" />
+              <ComicPromptField label={c.globalPrompt} value={section.globalPrompt} onChange={(event) => updateSection(section.id, { globalPrompt: event.target.value })} disabled={disabled} multiline minRows={3} fullWidth size="small" />
+              <ComicPromptField label={c.negativePrompt} value={section.negativePrompt} onChange={(event) => updateSection(section.id, { negativePrompt: event.target.value })} disabled={disabled} multiline fullWidth size="small" />
             </Stack>
             <Box>
               {section.panels.map((panel) => {
@@ -136,14 +130,11 @@ export default function ComicAIPlanEditor({ plan, onChange, referenceSections = 
                 const dialogues = section.dialogues.filter((dialogue) => dialogue.panelId === panel.id).sort((left, right) => left.order - right.order);
                 return <Accordion key={panel.id} expanded={expandedPanel === `${section.id}:${panel.id}`} onChange={(_, expanded) => setExpandedPanel(expanded ? `${section.id}:${panel.id}` : null)} disableGutters elevation={0} sx={{ bgcolor: 'transparent', borderTop: 1, borderColor: 'divider', '&:before': { display: 'none' } }}>
                   <AccordionSummary expandIcon={<ExpandMore />} sx={{ px: 0 }}>
-                    <Box sx={{ minWidth: 0 }}>
-                      <Typography variant="body2" fontWeight={600}>{c.panel} {panel.number}</Typography>
-                      <Typography variant="body2" color="text.secondary" sx={{ display: '-webkit-box', WebkitLineClamp: 2, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{panel.summary}</Typography>
-                    </Box>
+                    <Typography variant="body2" fontWeight={600}>{c.panel} {panel.number}</Typography>
                   </AccordionSummary>
                   <AccordionDetails sx={{ px: 0, pt: 0 }}>
                     <Stack spacing={1.5}>
-                      <TextField label={c.panelSummary} value={panel.summary} onChange={(event) => updateItem(section, 'panels', panel.id, { summary: event.target.value })} disabled={disabled} multiline minRows={2} fullWidth size="small" inputProps={{ 'aria-label': `${panelLabel} ${c.panelSummary}` }} />
+                      <ComicPromptField label={c.panelSummary} value={panel.summary} onChange={(event) => updateItem(section, 'panels', panel.id, { summary: event.target.value })} disabled={disabled} multiline minRows={2} fullWidth size="small" inputProps={{ 'aria-label': `${panelLabel} ${c.panelSummary}` }} />
                       {instances.map((instance) => renderInstance(section, instance))}
                       <Divider />
                       {dialogues.length ? dialogues.map((dialogue) => {
@@ -165,8 +156,8 @@ export default function ComicAIPlanEditor({ plan, onChange, referenceSections = 
               })}
             </Box>
           </Stack>
-        </AccordionDetails>
-      </Accordion>;
+        </Box>
+      </Box>;
     })}
   </Stack>;
 }

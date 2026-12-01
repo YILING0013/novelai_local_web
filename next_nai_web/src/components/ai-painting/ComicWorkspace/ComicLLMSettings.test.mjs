@@ -14,10 +14,10 @@ test('具名 Provider 独立提交密钥，保存后清空草稿且只交付活�
   const controls = runInNewContext(`${implementation}\n({ save })`, {
     configuration, credentials: { team: { apiKey: 'test-key', rememberApiKey: true } }, w: (zh) => zh,
     setBusy() {}, setError() {}, setNotice() {}, setConfiguration() {}, setSaved() {},
-    setCredentials: (value) => { cleared = value; }, onChange: (value) => { published = value; },
+    setCredentials: (value) => { cleared = value; }, onChange: (value, hasApiKey) => { published = value; assert.equal(hasApiKey, true); },
     apiClient: { request: async (path, options) => {
       assert.equal(path, '/comic/llm-settings'); submitted = options.body;
-      return { configuration, settings };
+      return { configuration, settings, hasApiKey: true };
     } },
   });
   await controls.save();

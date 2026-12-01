@@ -322,6 +322,12 @@ async fn synthetic_comic_runs_all_three_stages_and_batches_cancel() {
         .status,
         200
     );
+    let stage = c.dispatch("desktop", "POST", "/api/comic/complete", json!({
+        "modelField":"extractModel", "system":"Extract character cards.", "schema":{"type":"object"},
+        "input":{"storyDraft":"Morning greeting"}
+    })).await;
+    assert_eq!(stage.status, 200, "{}", stage.body);
+    assert_eq!(stage.body["result"]["characters"][0]["id"], "c1");
     let plan=c.dispatch("desktop","POST","/api/comic/plan",json!({"text":"Morning greeting","sections":[{"id":"page1","width":832,"height":1216,"referencePanels":[{"id":"panel1","number":1}]}]})).await;
     assert_eq!(plan.status, 200, "{}", plan.body);
     let section = &plan.body["plan"]["sections"][0];

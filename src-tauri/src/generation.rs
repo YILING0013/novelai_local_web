@@ -718,7 +718,9 @@ pub async fn generate(c: &Shared, caller: &str, sess: &Session, op: &str, b: &V)
         let pic =
             image::load_from_memory(&data).map_err(|_| Fault::bad("Invalid generated image."))?;
         let (_, doc) = crate::library::inspect(&pic, &data, f);
-        let (embedded, _) = crate::metadata::parameters(&doc);
+        let (mut embedded, _) = crate::metadata::parameters(&doc);
+        // 本地项目归属在保存索引时写入；原图或重绘模板中的旧项目号不参与归类。
+        embedded.as_object_mut().unwrap().remove("comicProjectId");
         let mut saved = crate::works::safe(&params)?;
         saved.as_object_mut().unwrap().retain(|k, _| {
             !matches!(k.as_str(), "image" | "mask" | "editor_state")
@@ -754,7 +756,7 @@ pub async fn generate(c: &Shared, caller: &str, sess: &Session, op: &str, b: &V)
             saved,
         ))
     })();
-    let (stored, saved_params) = match stored {
+    let (stored, mut saved_params) = match stored {
         Ok(v) => v,
         Err(_) => {
             result["save_error"] = json!("LOCAL_IMAGE_SAVE_FAILED");
@@ -768,6 +770,9 @@ pub async fn generate(c: &Shared, caller: &str, sess: &Session, op: &str, b: &V)
     let settings = load(&db, "settings", "settings")?.unwrap_or(json!({}));
     // 桌面和 Android 共用这个原生后端，生成后的实际种子用于输出文件名。
     let prefix = settings["fileNamePrefix"].as_str().unwrap_or("AI_Image");
+    if let Some(project_id) = b["comicProjectId"].as_str() {
+        saved_params["comicProjectId"] = json!(project_id);
+    }
     let prompt = saved_params["positivePrompt"].as_str().unwrap_or("").trim();
     let seed_text = seed.as_u64().map(|s| s.to_string()).unwrap_or_else(id);
     let now = chrono::Local::now();

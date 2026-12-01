@@ -1,24 +1,28 @@
 "use client";
 
-import { createClientId } from '@/utils/browserCapabilities.mjs';
-
-import { forwardRef, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
-import { Alert, Box, Button, ButtonBase, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton, Menu, MenuItem, Paper, Snackbar, Tab, Tabs, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography, useMediaQuery, useTheme } from '@mui/material';
-import { Add, ArrowBack, ArrowDownward, ArrowForward, ArrowUpward, BrushOutlined, Check, Close, ContentCopy, ContentCut, CropFree, DashboardOutlined, DeleteOutline, Download, Flip, ImageOutlined, LayersOutlined, Menu as MenuIcon, MouseOutlined, PanToolOutlined, PlayArrow, Redo, SaveOutlined, SettingsOutlined, TextFields, Undo, UploadFile, ZoomIn, ChatBubbleOutline, AutoAwesome } from '@mui/icons-material';
+import { createClientId } from '../../../utils/browserCapabilities.mjs';
+import { forwardRef, Fragment, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
+import { Alert, Box, Button, ButtonBase, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton, ListItemIcon, Menu, MenuItem, Paper, Snackbar, Stack, Tab, Tabs, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography, useMediaQuery, useTheme } from '@mui/material';
+import { Add, ArrowBack, ArrowDownward, ArrowForward, ArrowUpward, BrushOutlined, Check, Close, ContentCopy, ContentCut, CropFree, DashboardOutlined, DeleteOutline, DriveFileRenameOutline, Download, Flip, ImageOutlined, LayersOutlined, Menu as MenuIcon, MouseOutlined, PanToolOutlined, PlayArrow, Redo, SaveOutlined, SettingsOutlined, TextFields, Undo, UploadFile, ZoomIn, ChatBubbleOutline, AutoAwesome } from '@mui/icons-material';
 import { Eraser } from 'lucide-react';
 import { useI18n } from '@/i18n/I18nProvider';
 import { downloadBlobToFile, fetchUrlAsBlob } from '@/utils/mediaAssets';
 import comicClient from '@/utils/ApiClient';
-import { COMIC_LAYOUTS, COMIC_TEMPLATES, applyTemplate, comicContentBounds, convertPanelType, createComicPage, createComicTemplate, createRectanglePanel, fitPanelImage, getComicLayoutSize, isComicPanelInterior, movePanel, movePanelEdge, movePanelVertex, panelBounds, placeComicPanelBadge, resizeComicPage, rotatePanel, sectionBounds, splitPanelAlongPath, transformPanelImage } from './comicDocument.mjs';
+import { COMIC_LAYOUTS, COMIC_TEMPLATES, applyTemplate, canRestoreComicPageSnapshot, comicContentBounds, convertPanelType, createComicPage, createComicTemplate, createRectanglePanel, fitPanelImage, getComicLayoutSize, isComicPanelInterior, movePanel, movePanelEdge, movePanelVertex, panelBounds, placeComicPanelBadge, resizeComicPage, rotatePanel, sectionBounds, splitPanelAlongPath, transformPanelImage } from './comicDocument.mjs';
 import { comicCutIntersections, snapComicCutPoint, snapPanelAngle, snapPanelDrag } from './comicSnapping.mjs';
-import { deleteComicPage, deleteComicTemplate, exportComicZip, importComicProject, loadComicLibrary, saveComicCanvasDefaults, saveComicDraft, saveComicPage, saveComicTemplate } from './comicStorage.mjs';
-import { exportComicProject, readComicProject } from './comicProject.mjs';
+import { deleteComicPage, deleteComicProject, deleteComicTemplate, exportComicZip, importComicProject, loadComicLibrary, saveComicCanvasDefaults, saveComicDraft, saveComicPage, saveComicProject, saveComicTemplate, swapComicPageOrder } from './comicStorage.mjs';
+import { comicProjectTemplates, exportComicProject, readComicProject } from './comicProject.mjs';
 import ComicCropDialog from './ComicCropDialog';
 import ComicElementArt from './ComicElementArt';
 import PageArt from './ComicPageArt';
 import ComicElementDialog from './ComicElementDialog';
 import ComicLayerPanel from './ComicLayerPanel';
 import ComicAIStudio from './ComicAIStudio';
+import ComicProjectStudio from './ComicProjectStudio';
+import ComicProjectPicker from './ComicProjectPicker';
+import { comicProjectProgress, insertComicProjectPage } from './comicProjectPlanner.mjs';
+import { comicCanvasStatus } from './comicProjectDrawing.mjs';
+import { LocalComicTranslations } from '../PromptEditor/usePromptTranslations';
 import { ComicProviderControl } from './ComicLLMSettings';
 import { applyComicAIImage, clampPointToComicFrame, comicAIControlPosition, comicAISectionFingerprint } from './comicAI.mjs';
 import { buildComicLetteringElements } from './comicLettering.mjs';
@@ -37,10 +41,10 @@ function isCutEnd(start, hit, minimumDistance) {
     && Math.hypot(hit.point.x - start.point.x, hit.point.y - start.point.y) > minimumDistance;
 }
 
-/** 工具和操作共用图标按钮：手机只显示图标，名称与快捷键保留在提示和无障碍标签中。 */
-function ComicButton({ label, icon: Icon, shortcut, tip, sx, ...props }) {
-  return <Tooltip disableInteractive title={`${tip || label}${shortcut ? ` (${shortcut})` : ''}`}>
-    <span style={{ display: 'inline-flex' }}><Button {...props} aria-label={label} data-action-label={label} size="small" startIcon={<Icon />} sx={{ minWidth: { xs: 34, md: 0 }, minHeight: { xs: 34, md: 27 }, px: 0.8, py: 0.4, fontSize: 11, '& .MuiButton-startIcon': { mr: { xs: 0, md: 0.7 }, ml: 0 }, '& .MuiButton-startIcon > svg': { width: 18, height: 18 }, ...sx }}><Box component="span" sx={{ display: { xs: 'none', md: 'inline' } }}>{label}</Box></Button></span>
+/** 工具和操作共用图标按钮：手机或 iconOnly 时只显示图标，名称与快捷键保留在提示和无障碍标签中。 */
+function ComicButton({ label, icon: Icon, shortcut, tip, sx, iconOnly = false, tipPlacement, ...props }) {
+  return <Tooltip disableInteractive placement={tipPlacement} title={`${tip || label}${shortcut ? ` (${shortcut})` : ''}`}>
+    <span style={{ display: 'inline-flex' }}><Button {...props} aria-label={label} data-action-label={label} size="small" startIcon={<Icon />} sx={{ minWidth: { xs: 34, md: 0 }, minHeight: { xs: 34, md: 27 }, px: 0.8, py: 0.4, fontSize: 11, '& .MuiButton-startIcon': { mr: iconOnly ? 0 : { xs: 0, md: 0.7 }, ml: 0 }, '& .MuiButton-startIcon > svg': { width: 18, height: 18 }, ...sx }}><Box component="span" sx={{ display: iconOnly ? 'none' : { xs: 'none', md: 'inline' } }}>{label}</Box></Button></span>
   </Tooltip>;
 }
 
@@ -61,8 +65,12 @@ async function readImage(blob) {
   return { dataUrl, width: image.naturalWidth, height: image.naturalHeight };
 }
 
-/** AI 制作和手动编排复用同一画布；公开示例在内存中编辑，不读写个人漫画库。 */
-const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [], onSelectTask, onPanelBoundsChange, manualEditor, onParameterToolbarChange, onEditTask, onSaveTask, onGenerate, onGenerateAll, onStopSequence, generatingSequence, generationAction, generationVerification, active = true, androidLayout = false, directorEnabled = true, directorImageModels = [], onDirectorBusyChange, characterPlacement = null }, ref) {
+/**
+ * AI 制作和手动编排复用同一画布；公开示例在内存中编辑，不读写个人漫画库。
+ * characterPlacement 仅在 V5 自定义角色位置时传入：{ width, height, characters, onMove(index, center) }，
+ * 手动编排选中画框后在画框内显示生成图落点虚线框和可拖动的角色圆点。
+ */
+const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [], onSelectTask, onPanelBoundsChange, manualEditor, onParameterToolbarChange, onEditTask, onSaveTask, onGenerate, onGenerateAll, onStopSequence, generatingSequence, generationAction, active = true, androidLayout = false, demoProject = null, directorEnabled = true, directorImageModels = [], onDirectorBusyChange, characterPlacement = null }, ref) {
   const { locale } = useI18n();
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
@@ -93,10 +101,54 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
   const [characterDrag, setCharacterDrag] = useState(null);
   const characterDragRef = useRef(null);
   const placementCharacters = characterPlacement?.characters;
-  const [accountId, setAccountId] = useState('');
   const [llmSettings, setLLMSettings] = useState(null);
-  const deletingPages = useRef(new Set());
+  const [providerIssue, setProviderIssue] = useState('loading');
+  const [providerPhase, setProviderPhase] = useState('closed');
+  const savingPage = useRef(null);
+  const receiveSettings = useCallback((settings, hasApiKey) => {
+    // 内置 NovelAI 复用已登录账号和订阅模型，外部 Provider 走本地后端保存的独立密钥。
+    let issue = '';
+    if (!settings) issue = 'setup';
+    else if (settings.provider !== 'novelai') {
+      if (!['storyModel', 'extractModel', 'formatModel'].every((stage) => (settings[stage] || settings.model)?.trim())) issue = 'model';
+      else if (!hasApiKey) issue = 'key';
+    }
+    setLLMSettings(issue ? null : settings);
+    setProviderIssue(issue);
+  }, []);
+  // 漫画项目保存在本浏览器；AI 制作时中间区域在项目看板和当前画布页之间切换，侧栏分为助手和本页两栏。
+  const [projects, setProjects] = useState([]);
+  const projectsRef = useRef([]);
+  // 当前画布是项目归属的唯一来源，手动编排和助手共用同一个页面库。
+  const activeProjectId = page?.projectId || null;
+  const scopedPages = useMemo(() => pages.filter((item) => (item.projectId || null) === activeProjectId), [pages, activeProjectId]);
+  const activeProject = projects.find((item) => item.id === activeProjectId) || null;
+  const storyProgress = useMemo(() => activeProject ? comicProjectProgress(activeProject) : null, [activeProject]);
+  // 新建项目时助手进入立项状态，当前画布不变；选中项目或取消后结束。
+  const [creatingProject, setCreatingProject] = useState(false);
+  // 当前页：默认跟随打开的画布所属的项目页；选中一张还没有画布的项目页时记在这里，画布区域显示它的空状态。
+  const [focusPageId, setFocusPageId] = useState(null);
+  const focusedEntry = storyProgress?.pages.find((entry) => entry.id === focusPageId)
+    || storyProgress?.pages.find((entry) => entry.id === page?.projectPageId) || null;
+  const pageMissing = Boolean(focusPageId && focusedEntry?.id === focusPageId);
+  const [pageBarContainer, setPageBarContainer] = useState(null);
+  // 项目里尚未指定为任何页面的画布（旧稿不算），在页面栏单独列出，可指定为某一页。
+  const unassignedCanvases = activeProject ? scopedPages.filter((sheet) => !activeProject.pages.some((entry) => entry.comicPageId === sheet.id || entry.versions?.includes(sheet.id))) : [];
+  const lastCanvas = useRef(new Map());
+  const navigationSequence = useRef(0);
+  const [aiView, setAIView] = useState('project');
+  const boardVisible = mode === 'ai' && aiView === 'project';
+  const [dockTab, setDockTab] = useState('assistant');
+  const [boardContainer, setBoardContainer] = useState(null);
+  const projectStudio = useRef(null);
+  const deletedPages = useRef(new Set());
   const w = (zh, en) => language === 'zh' ? zh : en;
+  const providerHint = !providerIssue ? '' : providerIssue === 'loading' ? w('正在读取本机 Provider 设置…', 'Reading local Provider settings…')
+    : providerIssue === 'key' ? w('请为当前 Provider 填写 API Key。', 'Enter the API key for the selected Provider.')
+    : providerIssue === 'model' ? w('请为当前 Provider 填写编排模型。', 'Set a planning model for the selected Provider.')
+    : providerIssue === 'unavailable' ? w('无法读取本机 Provider 设置。', 'Could not read local Provider settings.')
+    : w('尚未配置编排 Provider。', 'Choose a Provider to start planning.');
+  const openProviderSettings = () => { setDockCollapsed(false); setProviderPhase('open'); };
   const [toolsOpen, setToolsOpen] = useState(false);
   const [balloonPicker, setBalloonPicker] = useState(false);
   const [elementEditorId, setElementEditorId] = useState(null);
@@ -114,9 +166,38 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
   const [rectangle, setRectangle] = useState(null);
   const [cropId, setCropId] = useState(null);
   const [gallery, setGallery] = useState(null);
+  const [galleryLimit, setGalleryLimit] = useState(60);
+  const galleryPageId = gallery?.target?.pageId;
+  useEffect(() => {
+    if (!galleryPageId) return;
+    let revision = 0;
+    async function refresh() {
+      const request = ++revision;
+      try {
+        let offset = 0;
+        const entries = [];
+        let hasMore;
+        do {
+          const result = await comicClient.getGallery({ source: 'outputs', project_id: activeProjectId || '', offset, limit: 60 });
+          if (request !== revision) return;
+          entries.push(...result.items);
+          hasMore = result.has_more;
+          offset += 60;
+        } while (hasMore && offset < galleryLimit);
+        setGallery((current) => current && { ...current, entries, hasMore, loading: false, failed: false });
+      } catch {
+        if (request === revision) setGallery((current) => current && { ...current, loading: false, failed: true });
+      }
+    }
+    // 原图回填画布后，自动保存缩略图可能稍晚完成，打开的选择窗口也要收到这张图。
+    window.addEventListener('novelai:gallery-updated', refresh);
+    void refresh();
+    return () => { revision++; window.removeEventListener('novelai:gallery-updated', refresh); };
+  }, [galleryPageId, activeProjectId, galleryLimit]);
   const [galleryTab, setGalleryTab] = useState(0);
   const [templateDialog, setTemplateDialog] = useState(false);
   const [templateName, setTemplateName] = useState('');
+  const [renaming, setRenaming] = useState(null);
   const [canvasDimensions, setCanvasDimensions] = useState(null);
   const [canvasDefaults, setCanvasDefaults] = useState(null);
   const [confirmation, setConfirmation] = useState(null);
@@ -129,6 +210,7 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
   const zoom = view.zoom;
   const [canvasSize, setCanvasSize] = useState({ width: 300, height: 420, viewportWidth: 0, viewportHeight: 0 });
   const [pagesOpen, setPagesOpen] = useState(false);
+  const [exportMenu, setExportMenu] = useState(null);
   useEffect(() => {
     if (!compactAndroid || !active || (!pagesOpen && dockCollapsed)) return;
     const back = (event) => {
@@ -185,31 +267,53 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
   useEffect(() => { if (compactAndroid) setDockCollapsed(true); }, [compactAndroid]);
 
   useEffect(() => {
-    const flush = (event) => { if (pageRef.current) event.detail.waitUntil(saveComicDraft(pageRef.current)); };
+    const flush = (event) => {
+      if (pageRef.current && !demoProject) event.detail.waitUntil(savePage(true));
+    };
     window.addEventListener('desktop-flush-before-update', flush);
     return () => window.removeEventListener('desktop-flush-before-update', flush);
-  }, []);
+  });
 
   useEffect(() => {
-    if (!active) return undefined;
+    if (!active || demoProject) return undefined;
     let current = true;
+    setProviderIssue('loading'); setLLMSettings(null);
     comicClient.request('/comic/llm-settings').then((result) => {
-      if (current) setLLMSettings(result.settings);
-    }).catch(() => { if (current) setLLMSettings(null); });
+      if (current) receiveSettings(result.settings, result.hasApiKey);
+    }).catch((cause) => {
+      if (!current) return;
+      setProviderIssue('unavailable');
+    });
     return () => { current = false; };
-  }, [active]);
+  }, [active, demoProject, receiveSettings]);
 
   useEffect(() => {
+    if (demoProject) {
+      const demoPages = structuredClone(demoProject.pages).map(ensureComicLayers);
+      const draft = demoPages.find((item) => item.id === demoProject.activePageId) || demoPages[0];
+      pageRef.current = draft;
+      setPage(draft);
+      pagesRef.current = demoPages;
+      setPages(demoPages);
+      setTemplates(demoProject.templates);
+      setActiveLayerId(draft.layers[0].id);
+      const bounds = sectionBounds(draft);
+      setCanvasDefaults({ width: Math.min(bounds.width, bounds.height), height: Math.max(bounds.width, bounds.height) });
+      setStorageReady(false);
+      return;
+    }
     let mounted = true;
     loadComicLibrary().then((library) => {
       if (!mounted) return;
       pagesRef.current = library.pages; setPages(library.pages); setTemplates(library.templates);
+      projectsRef.current = library.projects; setProjects(library.projects);
       const draft = ensureComicLayers(library.draft || createComicPage('portrait', 'blank', getComicLayoutSize('portrait', library.canvasDefaults))); pageRef.current = draft; setPage(draft); setActiveLayerId(draft.layers[0].id);
       setCanvasDefaults(library.canvasDefaults);
-      setDirty(Boolean(library.draft)); setStorageReady(true);
+      // 新版的当前页和页面库在同一事务写入，旧版独立草稿首次打开时补存进页面库。
+      setDirty(Boolean(library.draft && !library.draftSaved)); setStorageReady(true);
     }).catch(() => { if (mounted) { setNotice({ severity: 'error', text: textRef.current.storageError }); const draft = createComicPage(); pageRef.current = draft; setPage(draft); } });
     return () => { mounted = false; };
-  }, []);
+  }, [demoProject]);
 
   useEffect(() => {
     if (page?.fonts.length) loadComicFonts(page.fonts).catch(() => setNotice({ severity: 'error', text: c.fontError }));
@@ -220,13 +324,13 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
     const current = pageRef.current;
     const panel = current?.panels.find((item) => item.id === selectedIdRef.current);
     if (panel) callbacks.current.onSelectTask?.({ pageId: current.id, panelId: panel.id, panelNumber: current.panels.indexOf(panel) + 1 }, panel.task?.params || null);
-  }, [active]);
+  }, [active, demoProject]);
 
   useEffect(() => {
-    if (!page || !storageReady) return;
-    const timer = setTimeout(() => { saveComicDraft(page).catch(() => setNotice({ severity: 'error', text: c.storageError })); }, 500);
+    if (!page || !dirty || !storageReady || demoProject) return;
+    const timer = setTimeout(() => { savePage(true).catch(() => setNotice({ severity: 'error', text: c.storageError })); }, 500);
     return () => clearTimeout(timer);
-  }, [page, storageReady, c.storageError]);
+  }, [page, dirty, storageReady, c.storageError, demoProject]); // eslint-disable-line react-hooks/exhaustive-deps
 
   useEffect(() => {
     if (!active || !pageWidth || !viewport.current) return;
@@ -265,7 +369,7 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
     window.addEventListener('keydown', keyDown, true);
     window.addEventListener('keyup', release, true); window.addEventListener('blur', release);
     return () => { window.removeEventListener('keydown', keyDown, true); window.removeEventListener('keyup', release, true); window.removeEventListener('blur', release); };
-  }, [active]);
+  }, [active, demoProject]);
 
   useEffect(() => {
     const element = viewport.current;
@@ -277,7 +381,7 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
     };
     element.addEventListener('wheel', wheel, { passive: false });
     return () => element.removeEventListener('wheel', wheel);
-  }, [active, tool, hasPage, isMobile]);
+  }, [active, tool, hasPage, isMobile, demoProject]);
 
   function replacePage(next, record = true) {
     if (record && pageRef.current) {
@@ -287,6 +391,10 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
     }
     const normalized = ensureComicLayers(next);
     pageRef.current = normalized; setPage(normalized); setDirty(true);
+    if (demoProject) {
+      pagesRef.current = pagesRef.current.map((item) => item.id === normalized.id ? normalized : item);
+      setPages(pagesRef.current);
+    }
   }
   function choose(panel, nextPage = pageRef.current, options) {
     setSelectedElementId(null);
@@ -358,7 +466,9 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
   }
   function rememberTask(taskTarget, snapshot, { record = true } = {}) {
     const current = pageRef.current;
-    if (!current || current.id !== taskTarget?.pageId || !current.panels.some((panel) => panel.id === taskTarget.panelId)) return false;
+    const panel = current?.panels.find((item) => item.id === taskTarget?.panelId);
+    if (!panel || current.id !== taskTarget.pageId) return false;
+    if (panel.task?.params && JSON.stringify(panel.task.params) === JSON.stringify(snapshot)) return true;
     updatePanel(taskTarget.panelId, { task: { params: snapshot, savedAt: Date.now() } }, record);
     return true;
   }
@@ -367,11 +477,11 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
     const panel = current?.panels.find((item) => item.id === panelId);
     if (!panel) { setNotice({ severity: 'warning', text: c.missingPanel }); return false; }
     const next = { ...current, panels: current.panels.map((item) => item.id === panelId ? { ...item, image: fitPanelImage(item, image) } : item) };
-    if (pageRef.current.id === pageId) { replacePage(next); await saveComicDraft(next); }
+    if (pageRef.current.id === pageId) { replacePage(next); if (!demoProject) await savePage(true); }
     else {
       // 先更新内存中的页面，确认对话框期间返回的图像也能被立即重新载入。
       pagesRef.current = pagesRef.current.map((item) => item.id === pageId ? next : item); setPages(pagesRef.current);
-      const saved = await saveComicPage(next);
+      const saved = demoProject ? next : await saveComicPage(next);
       pagesRef.current = pagesRef.current.map((item) => item.id === pageId ? { ...item, order: saved.order, updatedAt: saved.updatedAt } : item); setPages(pagesRef.current);
     }
     setNotice({ severity: 'success', text: c.generated }); return true;
@@ -390,62 +500,177 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
     },
   }));
 
-  function getAIPage(pageId) {
-    if (deletingPages.current.has(pageId)) return null;
+  const getAIPage = useCallback((pageId) => {
+    if (deletedPages.current.has(pageId)) return null;
     return pageRef.current?.id === pageId ? pageRef.current : pagesRef.current.find((item) => item.id === pageId);
-  }
-  async function updateAIPage(pageId, update, { record = false } = {}) {
+  }, []);
+
+  async function updateAIPage(pageId, update, { record = false, draftOnly = false, resultTaskId } = {}) {
     const current = getAIPage(pageId);
-    if (!current) return null;
+    if (!current) throw new Error(w('该漫画页已删除。', 'The comic page was deleted.'));
     const next = update(current);
-    if (next === current) return current;
-    if (pageRef.current?.id === pageId) replacePage(next, record);
-    // AI 任务开始即保存到页面库；切换当前草稿后仍能向发起页交付结果。
+    if (next === current) return;
+    const activePage = pageRef.current.id === pageId;
+    if (activePage) replacePage(next, record);
+    const displayed = pageRef.current;
+    if (draftOnly) return;
+    let saved;
+    try {
+      saved = await saveComicPage(next, { draft: activePage, baseDrawing: current.projectDrawing || null, resultTaskId, update });
+    } catch (error) {
+      if (activePage && pageRef.current === displayed) { pageRef.current = current; setPage(current); }
+      throw error;
+    }
+    if (deletedPages.current.has(pageId)) return;
     pagesRef.current = pagesRef.current.some((item) => item.id === pageId)
-      ? pagesRef.current.map((item) => item.id === pageId ? next : item)
-      : [...pagesRef.current, next];
+      ? pagesRef.current.map((item) => item.id === pageId ? saved : item) : [...pagesRef.current, saved];
     setPages(pagesRef.current);
-    const saved = await saveComicPage(next);
-    pagesRef.current = pagesRef.current.map((item) => item.id === pageId ? { ...item, order: saved.order, updatedAt: saved.updatedAt } : item);
-    setPages(pagesRef.current);
-    if (pageRef.current?.id === pageId) await saveComicDraft(pageRef.current);
-    return getAIPage(pageId);
-  }
-  async function applyAIResult({ pageId, sectionId, image, originalImage, result, taskId, expectedFingerprint, force = false, record = true, undoToken = null }) {
-    // 当前页的撤销栈不能记录后台页；切页后只保存待应用结果，回到发起页再明确替换。
-    if (pageRef.current?.id !== pageId) return { applied: false, fingerprint: null };
-    let applied = false;
-    let fingerprint = null;
-    const saving = updateAIPage(pageId, (current) => {
-      if (!force && comicAISectionFingerprint(current, sectionId) !== expectedFingerprint) return current;
-      const textElements = result ? buildComicLetteringElements(current, sectionId, image, result) : [];
-      applied = true;
-      const next = applyComicAIImage(current, sectionId, image, { originalImage, taskId, textElements });
-      // 比较基线必须是本次回填本身，不能把磁盘保存期间的新编辑纳入基线。
-      fingerprint = comicAISectionFingerprint(next, sectionId);
-      return next;
-    // 两次回填之间若有其他可撤销编辑，文字结果必须单独记录，避免撤销无关编辑时连带丢字。
-    }, { record: record || !undoToken || history.current.undo.at(-1) !== undoToken });
-    const appliedUndoToken = history.current.undo.at(-1);
-    await saving;
-    if (applied && pageRef.current?.id === pageId) choose(null, pageRef.current, { savePrevious: false });
-    return { applied, fingerprint, undoToken: appliedUndoToken };
+    if (activePage && pageRef.current === displayed) { pageRef.current = saved; setPage(saved); setDirty(false); }
   }
 
-  async function savePage() {
-    let snapshot;
-    let saved;
-    do {
-      snapshot = pageRef.current;
-      saved = await saveComicPage(snapshot);
-      pagesRef.current = [...pagesRef.current.filter((item) => item.id !== saved.id), saved].sort((a, b) => a.order - b.order);
-      setPages(pagesRef.current);
-      // 写入期间可能刚好收到生成结果，必须将最新图像也写完才能离开此页。
-    } while (pageRef.current.id === snapshot.id && pageRef.current !== snapshot);
-    if (pageRef.current.id !== snapshot.id) return false;
-    pageRef.current = saved; setPage(saved); setDirty(false);
-    setNotice({ severity: 'success', text: c.pageSaved });
-    return true;
+  async function applyAIResult({ pageId, sectionId, image, originalImage, result, taskId, expectedFingerprint, force }) {
+    if (pageRef.current?.id !== pageId) return { applied: false, fingerprint: null };
+    let fingerprint = null;
+    await updateAIPage(pageId, (current) => {
+      if (!force && comicAISectionFingerprint(current, sectionId) !== expectedFingerprint) return current;
+      const textElements = result ? buildComicLetteringElements(current, sectionId, image, result) : [];
+      const next = applyComicAIImage(current, sectionId, image, { originalImage, taskId, textElements });
+      fingerprint = comicAISectionFingerprint(next, sectionId);
+      return next;
+    }, { record: true });
+    if (fingerprint && pageRef.current?.id === pageId) choose(null, pageRef.current, { savePrevious: false });
+    // 项目页出图后在看板上标为已出图，助手据此判断下一页。
+    const applied = getAIPage(pageId);
+    const owner = fingerprint && projectsRef.current.find((item) => item.id === applied?.projectId);
+    if (owner) await saveProject({ ...owner, updatedAt: Date.now(), pages: owner.pages.map((item) => item.id === applied.projectPageId ? { ...item, status: 'generated' } : item) });
+    return { applied: Boolean(fingerprint), fingerprint };
+  }
+
+  async function saveProject(project) {
+    if (!demoProject) await saveComicProject(project);
+    projectsRef.current = [project, ...projectsRef.current.filter((item) => item.id !== project.id)];
+    setProjects(projectsRef.current);
+  }
+
+  async function deleteProject(id) {
+    if (dirty || savingPage.current) await savePage(true);
+    await deleteComicProject(id);
+    projectsRef.current = projectsRef.current.filter((item) => item.id !== id);
+    setProjects(projectsRef.current);
+    // 删除故事后，已经做好的画布仍可独立编辑。
+    const library = await loadComicLibrary();
+    pagesRef.current = library.pages; setPages(library.pages); setTemplates(library.templates);
+    if (pageRef.current.projectId === id) {
+      const canvas = library.pages.find((item) => item.id === pageRef.current.id) || { ...pageRef.current, projectId: null, projectPageId: null, frameTarget: null };
+      await saveComicDraft(canvas, true);
+      loadPage(canvas);
+    }
+  }
+
+  // 助手写好分镜后保存画布页并切到画布，用户可以直接点击生成。
+  async function saveProjectEditorPage(next, project, openCanvas) {
+    const current = pageRef.current.id === next.id;
+    const saved = demoProject ? next : await saveComicPage(next, { project, draft: current });
+    pagesRef.current = pagesRef.current.some((item) => item.id === next.id)
+      ? pagesRef.current.map((item) => item.id === next.id ? saved : item) : [...pagesRef.current, saved];
+    projectsRef.current = [project, ...projectsRef.current.filter((item) => item.id !== project.id)];
+    setPages(pagesRef.current); setProjects(projectsRef.current);
+    if (current) { replacePage(saved, true); setDirty(false); }
+    if (openCanvas && pageRef.current.projectId === project.id) await openEditorPage(saved.id);
+  }
+
+  async function openEditorPage(id) {
+    const target = getAIPage(id);
+    if (!target || target.projectId !== pageRef.current.projectId) { setNotice({ severity: 'warning', text: w('该画布页已删除。', 'That canvas page was deleted.') }); return; }
+    if (pageRef.current.id !== id && !await navigate(target)) return;
+    setAIView('canvas'); setDockTab('page');
+  }
+
+  // 切换当前页（页面栏、看板树、助手的上一页/下一页共用）：有画布就打开它，没有画布时画布区域显示这一页的空状态。
+  async function focusProjectPage(pageId) {
+    const project = projectsRef.current.find((item) => item.id === pageRef.current.projectId);
+    const entry = project?.pages.find((item) => item.id === pageId);
+    if (!entry) return;
+    setCreatingProject(false); setPagesOpen(false);
+    const canvas = entry.comicPageId && getAIPage(entry.comicPageId);
+    // 停在没有画布的页面时，编辑器里仍是上一张画布；点回那一页不用切换画布，只需取消空白页的焦点。
+    if (canvas) { if (pageRef.current.id !== canvas.id && !await navigate(canvas)) return; setFocusPageId(null); }
+    else setFocusPageId(pageId);
+    if (project.currentPageId !== pageId) await saveProject({ ...project, currentPageId: pageId });
+  }
+
+  // 为项目页新建一张空白画布并打开，直接在这一页上手绘分镜；pickTemplate 时同时打开分镜模板。
+  async function openPageCanvas(project, pageId, pickTemplate = false) {
+    const entry = comicProjectProgress(project).pages.find((item) => item.id === pageId);
+    const layout = entry.layout === 'spread' ? 'landscape' : 'portrait';
+    const sheet = { ...createComicPage(layout, 'blank', getComicLayoutSize(layout, canvasDefaults)), title: entry.title || `${project.title} · P${entry.number}`, projectId: project.id, projectPageId: pageId };
+    await saveProjectEditorPage(sheet, { ...project, updatedAt: Date.now(), currentPageId: pageId,
+      pages: project.pages.map((item) => item.id === pageId ? { ...item, comicPageId: sheet.id, status: 'drafted' } : item) }, false);
+    if (!await navigate(getAIPage(sheet.id))) return;
+    setAIView('canvas');
+    if (pickTemplate) setTemplatePicker(true);
+  }
+
+  // 项目里的「新建一页」：在当前页之后插入一张项目页，并给它一张空白画布。
+  async function addProjectPage() {
+    const { project, pageId } = insertComicProjectPage(activeProject, focusedEntry?.id || activeProject.pages.at(-1)?.id || null, language);
+    await openPageCanvas(project, pageId);
+  }
+
+  // 把项目里尚未指定页面的画布指定为某一页（或追加为新的一页），之后按这一页继续制作。
+  async function assignCanvas(canvasId, pageId) {
+    const canvas = getAIPage(canvasId);
+    let project = projectsRef.current.find((item) => item.id === canvas.projectId);
+    let target = pageId;
+    if (pageId === 'new') ({ project, pageId: target } = insertComicProjectPage(project, project.pages.at(-1)?.id || null, language));
+    await saveProjectEditorPage({ ...canvas, projectPageId: target }, { ...project, updatedAt: Date.now(), currentPageId: target,
+      pages: project.pages.map((item) => item.id === target ? { ...item, comicPageId: canvasId, status: comicCanvasStatus(canvas) } : item) }, false);
+    if (pageRef.current.id !== canvasId) await navigate(getAIPage(canvasId));
+  }
+
+  // 删除一张画布；它是某一页的当前稿时，这一页回到「待制作」，旧稿只从列表中移除。
+  async function deleteCanvas(item) {
+    deletedPages.current.add(item.id);
+    try { await deleteComicPage(item.id); } catch (error) { deletedPages.current.delete(item.id); throw error; }
+    const owner = projectsRef.current.find((project) => project.id === item.projectId);
+    if (owner) await saveProject({ ...owner, updatedAt: Date.now(), pages: owner.pages.map((entry) => entry.comicPageId === item.id ? { ...entry, comicPageId: null, status: 'planned' }
+      : entry.versions?.includes(item.id) ? { ...entry, versions: entry.versions.filter((id) => id !== item.id) } : entry) });
+    pagesRef.current = pagesRef.current.filter((saved) => saved.id !== item.id); setPages(pagesRef.current);
+    if (pageRef.current.id === item.id) {
+      const replacement = pagesRef.current.find((sheet) => (sheet.projectId || null) === activeProjectId)
+        || { ...createComicPage(item.layout, 'blank', getComicLayoutSize(item.layout, canvasDefaults)), projectId: activeProjectId };
+      await saveComicDraft(replacement, true); loadPage(replacement);
+      // 删掉的是某一页的画布时仍停在这一页，画布区域显示它的空状态。
+      if (owner?.pages.some((entry) => entry.id === item.projectPageId)) setFocusPageId(item.projectPageId);
+    }
+  }
+
+  function startNewProject() {
+    setCreatingProject(true); setMode('ai'); setDockCollapsed(false); setDockTab('assistant'); setAIView('project'); setPagesOpen(false);
+  }
+
+  async function savePage(quiet = false) {
+    if (demoProject) return false;
+    if (!savingPage.current) {
+      // 自动保存、手动保存和切页共用同一次写入；写入期间的编辑也要落入同一页。
+      savingPage.current = (async () => {
+        let snapshot, saved;
+        do {
+          snapshot = pageRef.current;
+          if (deletedPages.current.has(snapshot.id)) return false;
+          saved = await saveComicPage(snapshot, { draft: true });
+          if (deletedPages.current.has(snapshot.id)) return false;
+          pagesRef.current = [...pagesRef.current.filter((item) => item.id !== saved.id), saved].sort((a, b) => a.order - b.order);
+          setPages(pagesRef.current);
+        } while (pageRef.current.id === snapshot.id && pageRef.current !== snapshot);
+        if (pageRef.current.id !== snapshot.id) return false;
+        pageRef.current = saved; setPage(saved); setDirty(false);
+        return true;
+      })().finally(() => { savingPage.current = null; });
+    }
+    const saved = await savingPage.current;
+    if (saved && !quiet) setNotice({ severity: 'success', text: c.pageSaved });
+    return saved;
   }
   async function perform(operation, errorText = c.storageError) {
     setBusy(true);
@@ -456,17 +681,56 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
     cancelDrag();
     if (!fresh) next = pagesRef.current.find((item) => item.id === next.id) || next;
     next = ensureComicLayers(next);
+    lastCanvas.current.set(next.projectId || null, next.id); setGallery(null); setFocusPageId(null);
     pageRef.current = next; setPage(next); setSection(0); choose(null, next, { savePrevious: false }); setCut(null); setCropId(null); setElementEditorId(null); setActiveLayerId(next.layers[0].id); setDirty(fresh);
     history.current = { undo: [], redo: [] }; setHistoryVersion((value) => value + 1);
     setPagesOpen(false);
   }
-  function navigate(next, fresh = false) {
-    const action = () => loadPage(next, fresh);
-    if (dirty) setConfirmation({ kind: 'navigate', action }); else action();
+  async function navigate(next, fresh = false) {
+    const sequence = ++navigationSequence.current;
+    if (fresh) next = { ...next, projectId: next.projectId || pageRef.current.projectId || null };
+    if (demoProject) {
+      if (fresh) { pagesRef.current = [...pagesRef.current, next]; setPages(pagesRef.current); }
+      loadPage(next, fresh);
+      return;
+    }
+    try {
+      if ((dirty || savingPage.current) && !await savePage(true)) return false;
+      if (sequence !== navigationSequence.current) return false;
+      if (fresh) {
+        next = await saveComicPage(next, { draft: true });
+        pagesRef.current = [...pagesRef.current, next]; setPages(pagesRef.current);
+      } else {
+        next = pagesRef.current.find((entry) => entry.id === next.id) || next;
+        await saveComicDraft(next, true);
+      }
+      if (sequence !== navigationSequence.current) return false;
+      loadPage(next);
+      return true;
+    } catch {
+      setNotice({ severity: 'error', text: c.storageError });
+      return false;
+    }
+  }
+  async function selectProject(id) {
+    setCreatingProject(false);
+    if ((pageRef.current.projectId || null) === id) return true;
+    lastCanvas.current.set(pageRef.current.projectId || null, pageRef.current.id);
+    // 回到项目上次停留的那一页；那一页还没有画布时，先打开项目里的其他画布，再显示这一页的空状态。
+    const project = projectsRef.current.find((item) => item.id === id);
+    const current = project?.pages.find((item) => item.id === project.currentPageId) || project?.pages[0];
+    const owned = pagesRef.current.filter((item) => (item.projectId || null) === id);
+    const target = owned.find((item) => item.id === current?.comicPageId) || owned.find((item) => item.id === lastCanvas.current.get(id))
+      || owned.reduce((latest, item) => !latest || item.updatedAt > latest.updatedAt ? item : latest, null)
+      || { ...createComicPage('portrait', 'blank', getComicLayoutSize('portrait', canvasDefaults)), projectId: id };
+    const moved = await navigate(target);
+    if (moved !== false && current && target.id !== current.comicPageId) setFocusPageId(current.id);
+    return moved;
   }
   function undo(redo = false) {
     cancelDrag();
     const source = redo ? history.current.redo : history.current.undo;
+    while (source.length && !canRestoreComicPageSnapshot(pageRef.current, source.at(-1))) source.pop();
     if (!source.length) return;
     (redo ? history.current.undo : history.current.redo).push(pageRef.current);
     const next = source.pop(); replacePage(next, false); choose(null, next, { savePrevious: false }); setCut(null); setHistoryVersion((value) => value + 1);
@@ -475,7 +739,11 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
     const layer = creationLayer('panels'); if (!layer) return;
     setTemplatePicker(false);
     const action = () => { const next = applyTemplate(pageRef.current, template.id, section, templates, layer.kind === 'custom' ? layer.id : undefined); replacePage(next); choose(null, next, { savePrevious: false }); setCut(null); };
-    setConfirmation({ kind: 'replace', action });
+    const frames = pageRef.current.panels.filter((item) => item.section === section);
+    const blank = frames.length === 1 && frames[0].initialPoints && !frames[0].image && !frames[0].task
+      && JSON.stringify(frames[0].initialPoints) === JSON.stringify(frames[0].points);
+    if (blank) action();
+    else setConfirmation({ kind: 'replace', action });
   }
   function changeZoom(value, event) {
     const previous = viewRef.current;
@@ -843,24 +1111,13 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
     const image = await readImage(blob); await receiveImage({ ...imageTarget, image });
     if (pageRef.current.id === imageTarget.pageId) setCropId(imageTarget.panelId);
   }
-  async function openGallery(append = false) {
-    const imageTarget = append ? gallery.target : target;
-    const previousEntries = append ? gallery.entries : [];
-    setGallery({ target: imageTarget, entries: previousEntries, loading: true });
-    try {
-      // 本地画廊从磁盘分页读取，避免打开漫画时把整个图库装入内存。
-      const result = await comicClient.getGallery({ source: 'outputs', offset: previousEntries.length, limit: 60 });
-      setGallery((current) => current?.target === imageTarget ? {
-        target: imageTarget, entries: [...previousEntries, ...result.items],
-        hasMore: result.has_more, loading: false,
-      } : current);
-    } catch { setGallery((current) => current?.target === imageTarget ? { ...current, loading: false, failed: true } : current); }
-  }
   async function reorderPage(index, direction) {
-    const reordered = [...pagesRef.current]; [reordered[index], reordered[index + direction]] = [reordered[index + direction], reordered[index]];
-    const saved = await Promise.all(reordered.map((item, order) => saveComicPage({ ...item, order })));
-    pagesRef.current = saved; setPages(saved);
-    const current = saved.find((item) => item.id === pageRef.current.id);
+    if (!demoProject && (dirty || savingPage.current)) await savePage(true);
+    const item = scopedPages[index], neighbor = scopedPages[index + direction];
+    const saved = demoProject ? [{ ...item, order: neighbor.order }, { ...neighbor, order: item.order }] : await swapComicPageOrder(item.id, neighbor.id, activeProjectId);
+    pagesRef.current = pagesRef.current.map((sheet) => saved.find((entry) => entry.id === sheet.id) || sheet).sort((a, b) => a.order - b.order);
+    setPages(pagesRef.current);
+    const current = saved.find((sheet) => sheet.id === pageRef.current.id);
     if (current) { pageRef.current = { ...pageRef.current, order: current.order }; setPage(pageRef.current); }
   }
   function moveLayer(direction) {
@@ -872,13 +1129,14 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
     // 弹窗和参数输入保留各自的快捷键；只有漫画画布接管编辑命令。
     if (cropId || gallery || templatePicker || templateDialog || confirmation || balloonPicker || elementEditorId || contextMenu || [...document.querySelectorAll('[role="dialog"]')].some((dialog) => dialog.getClientRects().length && getComputedStyle(dialog).visibility !== 'hidden')) return;
     const key = event.key.toLowerCase(); const command = event.ctrlKey || event.metaKey;
+    if (demoProject && command && ['s', 'o'].includes(key)) { event.preventDefault(); return; }
     if (key === 'escape' && event.target.closest('[data-comic-layers]')) return;
     let action;
     let label;
     if (command && key === 'z') { action = () => undo(event.shiftKey); label = event.shiftKey ? c.redo : c.undo; }
     else if (command && key === 'y') { action = () => undo(true); label = c.redo; }
     else if (command && key === 's') { action = event.shiftKey ? () => { setTemplateName(''); setTemplateDialog(true); } : () => perform(savePage); label = event.shiftKey ? c.saveTemplate : c.savePage; }
-    else if (command && key === 'n') { action = () => navigate(createComicPage(page.layout, 'blank', getComicLayoutSize(page.layout, canvasDefaults)), true); label = c.newPage; }
+    else if (command && key === 'n') { action = newPage; label = c.newPage; }
     else if (command && key === 'o' && selected) { action = () => { uploadTarget.current = target; upload.current.click(); }; label = c.upload; }
     else if (command && ['=', '+', '-', '0'].includes(key)) { action = () => key === '0' ? setView({ zoom: 1, x: 0, y: 0 }) : changeZoom(zoom * (key === '-' ? 0.8 : 1.25)); label = c.zoomCanvas; }
     else if (command && key === 'j' && selectedItem) { action = duplicateSelection; label = c.duplicate; }
@@ -963,109 +1221,208 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
     ['brush', BrushOutlined, c.brush, c.brushTip, 'B'], ['eraser', Eraser, c.eraser, c.eraserTip, 'E'],
     ['hand', PanToolOutlined, c.hand, c.handTip, 'H / Space'], ['zoom', ZoomIn, c.zoom, c.zoomTip, 'Z'],
   ];
-  const pageLibrary = (<Box component="aside" data-testid="comic-page-library" sx={{ p: 0.8, borderLeft: 1, borderColor: 'divider', display: 'flex', flexDirection: 'column', gap: 0.65, minHeight: 0, overflowY: 'auto', height: '100%', '& .MuiTypography-subtitle2': { fontSize: 11 } }}>
-      <Box sx={{ display: 'flex', alignItems: 'center', justifyContent: 'space-between' }}><Typography variant="subtitle2">{c.pages}</Typography><Chip size="small" label={pages.length} />{isMobile && <ComicButton icon={Close} label={c.close} onClick={() => setPagesOpen(false)} />}</Box>
-      <TextField fullWidth hiddenLabel size="small" placeholder={c.pageTitle} slotProps={{ htmlInput: { 'aria-label': c.pageTitle } }} value={page.title} onChange={(event) => replacePage({ ...page, title: event.target.value })} sx={{ '& .MuiInputBase-input': { height: 34, boxSizing: 'border-box', py: 0, px: 1, lineHeight: 'normal' } }} />
-      <Box sx={{ display: 'flex', flexDirection: 'column', gap: 0.65, '& > span': { width: '100%' }, '& .MuiButton-root': { width: '100%', minHeight: 32, justifyContent: { xs: 'center', md: 'flex-start' }, px: 1 } }}>
-        <ComicButton icon={Add} label={c.newPage} shortcut="Ctrl+N" variant="outlined" disabled={busy} onClick={() => navigate(createComicPage(page.layout, 'blank', getComicLayoutSize(page.layout, canvasDefaults)), true)} />
-        <ComicButton icon={SaveOutlined} label={c.exportProject} tip={c.exportProjectTip} variant="contained" disabled={busy} onClick={() => perform(async () => {
-          if (selectedIdRef.current) onSaveTask?.();
-          const blob = await exportComicProject({ pages: pagesRef.current, templates, draft: pageRef.current });
-          await downloadBlobToFile(blob, 'comic-project.zip');
-          setNotice({ severity: 'success', text: c.projectExported });
-        }, c.exportError)} />
-        <ComicButton icon={UploadFile} label={c.importProject} tip={c.importProjectTip} variant="outlined" disabled={busy} onClick={() => projectUpload.current.click()} />
-        <ComicButton icon={Download} label={busy ? c.exportBusy : c.export} tip={c.exportImagesTip} variant="outlined" disabled={busy || !pages.length} onClick={() => perform(async () => { const blob = await exportComicZip(pagesRef.current); await downloadBlobToFile(blob, 'comic-pages.zip'); }, c.exportError)} />
-      </Box>
-      <Typography variant="caption" color="text.secondary" sx={{ lineHeight: 1.6 }}>{`${dirty ? c.unsaved : c.saved} · ${c.draft}`}</Typography>
-      <Divider />
-      {!pages.length && <Typography color="text.secondary" variant="body2" sx={{ py: 3, textAlign: 'center' }}>{c.noPages}</Typography>}
-      {pages.map((item, index) => <Paper key={item.id} variant="outlined" sx={{ p: 0.6, borderColor: item.id === page.id ? 'primary.main' : 'divider', flexShrink: 0 }}>
-        <ButtonBase onClick={() => { if (item.id !== page.id) navigate(item); }} sx={{ width: '100%', display: 'block', textAlign: 'left' }} aria-label={`${String(index + 1).padStart(3, '0')} ${item.title}`}>
-          <Box component="svg" viewBox={`0 0 ${item.width} ${item.height}`} sx={{ display: 'block', width: '100%', height: 104, bgcolor: 'action.hover' }}><PageArt page={item} prefix={`thumb-${item.id}`} /></Box>
-          <Typography variant="caption" noWrap component="div" sx={{ mt: 0.5 }}>{String(index + 1).padStart(3, '0')} · {item.title || c.pages}</Typography>
-        </ButtonBase>
-        <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}><IconButton size="small" aria-label={c.moveUp} disabled={!index || busy} onClick={() => perform(() => reorderPage(index, -1))}><ArrowUpward sx={{ fontSize: 16 }} /></IconButton><IconButton size="small" aria-label={c.moveDown} disabled={index === pages.length - 1 || busy} onClick={() => perform(() => reorderPage(index, 1))}><ArrowDownward sx={{ fontSize: 16 }} /></IconButton><IconButton size="small" disabled={directorBusy} aria-label={c.deletePage} onClick={() => setConfirmation({ kind: 'delete', action: async () => { await deleteComicPage(item.id); deletingPages.current.add(item.id); pagesRef.current = pagesRef.current.filter((saved) => saved.id !== item.id); setPages(pagesRef.current); if (pageRef.current.id === item.id) loadPage(createComicPage(item.layout, 'blank', getComicLayoutSize(item.layout, canvasDefaults)), true); } })}><DeleteOutline sx={{ fontSize: 16 }} /></IconButton></Box>
-      </Paper>)}
-    </Box>);
+  // 项目里的页面按故事顺序排列，导出图片也按这个顺序；独立画布按页面库顺序。
+  const canvasOf = (id) => id === page.id ? page : pages.find((item) => item.id === id);
+  const storyCanvases = activeProject ? storyProgress.pages.map((entry) => canvasOf(entry.comicPageId)).filter(Boolean) : scopedPages;
+  const pageStatusLabel = { planned: w('待制作', 'Planned'), drafted: w('已有画布', 'Has canvas'), scripted: w('已编排', 'Scripted'), generated: w('已出图', 'Generated') };
+  const pageStatusColor = { drafted: 'warning.main', scripted: 'info.main', generated: 'success.main' };
+  const thumbnail = (item) => <Box component="svg" viewBox={`0 0 ${item.width} ${item.height}`} sx={{ display: 'block', width: '100%', height: 104, bgcolor: 'action.hover' }}><PageArt page={item} prefix={`thumb-${item.id}`} /></Box>;
+  const deleteCanvasButton = (item) => <IconButton size="small" disabled={Boolean(demoProject) || directorBusy} aria-label={c.deletePage} onClick={() => setConfirmation({ kind: 'delete', action: () => deleteCanvas(item) })}><DeleteOutline sx={{ fontSize: 16 }} /></IconButton>;
+  const renameLabel = w('重命名页面', 'Rename page');
+  const renameButton = (canvas, entry) => <Tooltip title={renameLabel}>
+    <IconButton size="small" aria-label={renameLabel} disabled={busy || directorBusy}
+      onClick={() => setRenaming({ canvasId: canvas?.id, entryId: entry?.id, title: canvas?.title || entry?.title || '' })}>
+      <DriveFileRenameOutline sx={{ fontSize: 16 }} />
+    </IconButton>
+  </Tooltip>;
+  async function renamePage() {
+    const title = renaming.title.trim();
+    if (!title) return;
+    if (savingPage.current) await savingPage.current;
+    const canvas = renaming.canvasId ? getAIPage(renaming.canvasId) : null;
+    if (renaming.entryId) {
+      // 尚未建画布的故事页也可以命名。已有画布时，将名字和项目页一起保存。
+      const owner = projectsRef.current.find((item) => item.id === activeProjectId);
+      const next = { ...owner, updatedAt: Date.now(), pages: owner.pages.map((entry) => entry.id === renaming.entryId ? { ...entry, title } : entry) };
+      if (canvas) await saveProjectEditorPage({ ...canvas, title }, next, false);
+      else await saveProject(next);
+    } else if (pageRef.current.id === renaming.canvasId) {
+      replacePage({ ...pageRef.current, title });
+      if (!demoProject) await savePage(true);
+    } else if (demoProject) {
+      pagesRef.current = pagesRef.current.map((item) => item.id === renaming.canvasId ? { ...item, title } : item);
+      setPages(pagesRef.current);
+    } else {
+      await updateAIPage(renaming.canvasId, (item) => ({ ...item, title }));
+    }
+    setRenaming(null);
+  }
+  function newPage() {
+    if (activeProject) return perform(addProjectPage);
+    return navigate(createComicPage(page.layout, 'blank', getComicLayoutSize(page.layout, canvasDefaults)), true);
+  }
+  // 右侧只放漫画页历史：项目页按章节排列，底部固定「新建一页」；项目切换、导入导出在编排面板和顶部栏。
+  const pageLibrary = (<Box component="aside" data-testid="comic-page-library" sx={{ borderLeft: 1, borderColor: 'divider', display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%', bgcolor: 'background.paper', '& .MuiTypography-subtitle2': { fontSize: 11 } }}>
+    <Box sx={{ px: 0.8, minHeight: 40, flexShrink: 0, display: 'flex', alignItems: 'center', gap: 0.5, borderBottom: 1, borderColor: 'divider' }}>
+      <Typography variant="subtitle2" sx={{ flex: 1 }}>{c.pages}</Typography>
+      <Chip size="small" label={activeProject ? storyProgress.pages.length : scopedPages.length} />
+      {!activeProject && !scopedPages.some((item) => item.id === page.id) && renameButton(page)}
+      {isMobile && <ComicButton icon={Close} label={c.close} onClick={() => setPagesOpen(false)} />}
+    </Box>
+    <Box sx={{ flex: 1, minHeight: 0, overflowY: 'auto', p: 0.8, display: 'flex', flexDirection: 'column', gap: 0.65 }}>
+      {activeProject ? <>
+        {!storyProgress.pages.length && <Typography color="text.secondary" variant="body2" sx={{ py: 3, textAlign: 'center' }}>{w('还没有页面', 'No pages yet')}</Typography>}
+        {storyProgress.chapters.map((chapter) => {
+          const entries = storyProgress.pages.filter((entry) => entry.chapterId === chapter.id);
+          return entries.length > 0 && <Fragment key={chapter.id}>
+            <Typography variant="caption" color="text.secondary" noWrap component="div" sx={{ mt: 0.5 }}>{w(`第 ${chapter.number} 章`, `Chapter ${chapter.number}`)} · {chapter.title}</Typography>
+            {entries.map((entry) => {
+              const canvas = canvasOf(entry.comicPageId);
+              const current = entry.id === focusedEntry?.id;
+              return <Paper key={entry.id} variant="outlined" sx={{ p: 0.6, borderColor: current ? 'primary.main' : 'divider', borderWidth: current ? 2 : 1, flexShrink: 0 }}>
+                <ButtonBase onClick={() => perform(() => focusProjectPage(entry.id))} aria-current={current ? 'page' : undefined} aria-label={w(`第 ${entry.number} 页`, `Page ${entry.number}`)} sx={{ width: '100%', display: 'block', textAlign: 'left' }}>
+                  {canvas ? thumbnail(canvas) : <Box sx={{ height: 104, p: 1, bgcolor: 'action.hover', display: 'flex', alignItems: 'center', justifyContent: 'center' }}>
+                    <Typography variant="caption" color="text.secondary" sx={{ display: '-webkit-box', WebkitLineClamp: 5, WebkitBoxOrient: 'vertical', overflow: 'hidden' }}>{entry.beat || w('空白页', 'Blank page')}</Typography></Box>}
+                  {(canvas?.title || entry.title) && <Typography variant="caption" noWrap component="div" title={canvas?.title || entry.title} sx={{ mt: 0.5 }}>{canvas?.title || entry.title}</Typography>}
+                  <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mt: 0.5 }}>
+                    <Typography variant="caption" noWrap component="div" sx={{ flex: 1 }}>P{entry.number}{entry.lastNumber > entry.number ? '–' + entry.lastNumber : ''} · {pageStatusLabel[entry.status]}</Typography>
+                    {entry.status !== 'planned' && <Box sx={{ width: 7, height: 7, borderRadius: '50%', bgcolor: pageStatusColor[entry.status], flexShrink: 0 }} />}
+                  </Box>
+                </ButtonBase>
+                <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>{renameButton(canvas, entry)}{canvas && deleteCanvasButton(canvas)}</Box>
+              </Paper>;
+            })}
+          </Fragment>;
+        })}
+        {unassignedCanvases.length > 0 && <>
+          <Typography variant="subtitle2" sx={{ mt: 1 }}>{w('未分配画布', 'Unassigned canvases')}</Typography>
+          {unassignedCanvases.map((item) => <Paper key={item.id} variant="outlined" sx={{ p: 0.6, borderColor: item.id === page.id ? 'primary.main' : 'divider', flexShrink: 0 }}>
+            <ButtonBase onClick={() => { if (item.id !== page.id) navigate(item); }} sx={{ width: '100%', display: 'block', textAlign: 'left' }} aria-label={item.title || w('未命名画布', 'Untitled canvas')}>
+              {thumbnail(canvasOf(item.id))}
+              <Typography variant="caption" noWrap component="div" sx={{ mt: 0.5 }}>{item.title || w('未命名画布', 'Untitled canvas')}</Typography>
+            </ButtonBase>
+            <TextField select fullWidth size="small" value="" disabled={busy || directorBusy} sx={{ mt: 0.5 }} onChange={(event) => perform(() => assignCanvas(item.id, event.target.value))}
+              slotProps={{ select: { displayEmpty: true, inputProps: { 'aria-label': w('指定为项目页面', 'Use as project page') } } }}>
+              <MenuItem disabled value="">{w('指定为…', 'Use as…')}</MenuItem>
+              {storyProgress.pages.filter((entry) => !entry.comicPageId && (entry.layout !== 'spread' || item.layout === 'landscape')).map((entry) =>
+                <MenuItem key={entry.id} value={entry.id}>{w(`第 ${entry.number} 页`, `Page ${entry.number}`)}</MenuItem>)}
+              <MenuItem value="new">{w('新的一页', 'A new page')}</MenuItem>
+            </TextField>
+            <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>{renameButton(item)}{deleteCanvasButton(item)}</Box>
+          </Paper>)}
+        </>}
+      </> : <>
+        {!scopedPages.length && <Typography color="text.secondary" variant="body2" sx={{ py: 3, textAlign: 'center' }}>{c.noPages}</Typography>}
+        {scopedPages.map((item, index) => <Paper key={item.id} variant="outlined" sx={{ p: 0.6, borderColor: item.id === page.id ? 'primary.main' : 'divider', flexShrink: 0 }}>
+          <ButtonBase onClick={() => { if (item.id !== page.id) navigate(item); }} sx={{ width: '100%', display: 'block', textAlign: 'left' }} aria-label={`${String(index + 1).padStart(3, '0')} ${item.title}`}>
+            {thumbnail(item)}
+            <Typography variant="caption" noWrap component="div" sx={{ mt: 0.5 }}>{String(index + 1).padStart(3, '0')} · {item.title || c.pages}</Typography>
+          </ButtonBase>
+          <Box sx={{ display: 'flex', justifyContent: 'flex-end' }}>{renameButton(item)}<IconButton size="small" aria-label={c.moveUp} disabled={!index || busy} onClick={() => perform(() => reorderPage(index, -1))}><ArrowUpward sx={{ fontSize: 16 }} /></IconButton><IconButton size="small" aria-label={c.moveDown} disabled={index === scopedPages.length - 1 || busy} onClick={() => perform(() => reorderPage(index, 1))}><ArrowDownward sx={{ fontSize: 16 }} /></IconButton>{deleteCanvasButton(item)}</Box>
+        </Paper>)}
+      </>}
+    </Box>
+    <Box sx={{ p: 0.8, flexShrink: 0, borderTop: 1, borderColor: 'divider', '& > span': { width: '100%' } }}>
+      <ComicButton icon={Add} label={c.newPage} tip={activeProject ? w('在当前页之后插入一页，并打开它的空白画布', 'Insert a page after the current one and open its blank canvas') : undefined} shortcut="Ctrl+N" variant="outlined" disabled={busy || directorBusy} onClick={newPage}
+        sx={{ width: '100%', minHeight: 34, '& .MuiButton-startIcon': { mr: 0.7, ml: 0 }, '& > .MuiBox-root': { display: 'inline' } }} />
+    </Box>
+  </Box>);
   const panelColor = selected?.type === 'overlay' ? '#bd7110' : '#287bcc';
-  const pageTools = (<Box data-comic-page-tools sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0, flex: { md: 1 } }}>
-          <TextField select size="small" value={page.layout} slotProps={{ select: { inputProps: { 'aria-label': c.title } } }} onChange={(event) => navigate(createComicPage(event.target.value, 'blank', getComicLayoutSize(event.target.value, canvasDefaults)), true)} sx={{ flex: { xs: 1, md: 'none' }, minWidth: { xs: 0, md: 108 }, '& .MuiInputBase-root': { minHeight: { xs: 44, md: 34 } } }}>
-            {Object.keys(COMIC_LAYOUTS).map((layout) => <MenuItem key={layout} value={layout}>{c[layout]}</MenuItem>)}
-          </TextField>
-          <ComicButton icon={CropFree} label={c.canvasSize} tip={c.canvasSizeTip} variant={compactAndroid ? 'outlined' : 'text'} disabled={busy || directorBusy} onClick={() => setCanvasDimensions({ width: String(page.width), height: String(page.height) })} />
-          <Box sx={{ flex: 1, display: { xs: 'none', md: 'block' } }} />
-          <Tooltip title={`${c.zoomCanvas} (Ctrl+0 / Ctrl+±)`}><TextField select size="small" value={zoom} slotProps={{ select: { inputProps: { 'aria-label': c.zoomCanvas } } }} onChange={(event) => Number(event.target.value) === 1 ? setView({ zoom: 1, x: 0, y: 0 }) : changeZoom(Number(event.target.value))} sx={{ width: { xs: 90, md: 74 }, flexShrink: 0, '& .MuiInputBase-root': { minHeight: { xs: 44, md: 34 } } }}>{[...new Set([0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 5, zoom])].sort((a, b) => a - b).map((value) => <MenuItem value={value} key={value}>{value === 1 ? c.fit : `${Math.round(value * 100)}%`}</MenuItem>)}</TextField></Tooltip>
-        </Box>);
+  // 版式、画布大小、缩放、画框与选中内容的控件只定义一次：桌面放在画布选项栏，安卓放在绘图工具弹窗。
+  const layoutSelect = <TextField select size="small" value={page.layout} slotProps={{ select: { inputProps: { 'aria-label': c.title } } }} onChange={(event) => navigate(createComicPage(event.target.value, 'blank', getComicLayoutSize(event.target.value, canvasDefaults)), true)} sx={{ flex: { xs: 1, md: 'none' }, minWidth: { xs: 0, md: 96 }, '& .MuiInputBase-root': { minHeight: { xs: 44, md: 34 } } }}>
+    {Object.keys(COMIC_LAYOUTS).map((layout) => <MenuItem key={layout} value={layout}>{c[layout]}</MenuItem>)}
+  </TextField>;
+  const canvasSizeButton = <ComicButton icon={CropFree} label={c.canvasSize} tip={c.canvasSizeTip} variant={compactAndroid ? 'outlined' : 'text'} disabled={busy || directorBusy} onClick={() => setCanvasDimensions({ width: String(page.width), height: String(page.height) })} />;
+  const zoomSelect = <Tooltip title={`${c.zoomCanvas} (Ctrl+0 / Ctrl+±)`}><TextField select size="small" value={zoom} slotProps={{ select: { inputProps: { 'aria-label': c.zoomCanvas } } }} onChange={(event) => Number(event.target.value) === 1 ? setView({ zoom: 1, x: 0, y: 0 }) : changeZoom(Number(event.target.value))} sx={{ width: { xs: 90, md: 74 }, flexShrink: 0, '& .MuiInputBase-root': { minHeight: { xs: 44, md: 32 } } }}>{[...new Set([0.25, 0.5, 0.75, 1, 1.5, 2, 3, 4, 5, zoom])].sort((a, b) => a - b).map((value) => <MenuItem value={value} key={value}>{value === 1 ? c.fit : `${Math.round(value * 100)}%`}</MenuItem>)}</TextField></Tooltip>;
+  const pageTools = (<Box data-comic-page-tools sx={{ display: 'flex', alignItems: 'center', gap: 1, minWidth: 0 }}>{layoutSelect}{canvasSizeButton}<Box sx={{ flex: 1 }} />{zoomSelect}</Box>);
+  const panelSelect = <TextField select size="small" label={c.panel} value={selectedId || ''} sx={{ minWidth: 128 }} onChange={(event) => { changeTool('select'); choose(page.panels.find((panel) => panel.id === event.target.value)); }}>
+    <MenuItem value="">{c.noPanel}</MenuItem>
+    {page.panels.map((panel, index) => <MenuItem key={panel.id} value={panel.id} disabled={page.layers.some((layer) => layer.id === panel.layerId && (layer.locked || !layer.visible))} sx={{ color: panel.type === 'overlay' ? '#bd7110' : 'primary.main' }}>{index + 1} · {panel.type === 'overlay' ? overlayLabel : regularLabel}{panel.task ? ' ✓' : ''}</MenuItem>)}
+  </TextField>;
+  // 桌面的滑块放在一行高的选项栏里，标签和滑块同一行；安卓弹窗里仍上下排列。
+  const sliderSx = { my: 0.5, width: compactAndroid ? 'auto' : 200, '& .MuiTypography-root': { fontSize: 11 } };
+  const toolOptions = <>
+    {tool === 'cut' && <LockableSlider inline={!compactAndroid} label={c.gutter} min={0} max={48} step={1} value={gutter} onChange={setGutter} sx={sliderSx} />}
+    {['brush', 'eraser'].includes(tool) && <LockableSlider inline={!compactAndroid} label={c.brushSize} min={1} max={64} step={1} value={brushSize} onChange={setBrushSize} sx={sliderSx} />}
+  </>;
+  const changePanelType = (type) => { const converted = convertPanelType(selected, type, page, section); if (converted) updatePanel(selected.id, converted); else setNotice({ severity: 'warning', text: c.smallPanel }); };
+  const panelControls = selected && <>
+    {/* 桌面选项栏左侧的分镜下拉框已显示当前分镜，这里只在安卓弹窗中显示编号。 */}
+    {compactAndroid && <Typography variant="subtitle2" noWrap sx={{ color: panelColor }}>#{selectedNumber}</Typography>}
+    {compactAndroid ? <ComicButton icon={selected.type === 'overlay' ? LayersOutlined : CropFree} label={selected.type === 'overlay' ? regularLabel : overlayLabel} onClick={() => changePanelType(selected.type === 'overlay' ? 'regular' : 'overlay')} />
+      : <TextField select size="small" label={language === 'zh' ? '画框类型' : 'Frame type'} value={selected.type || 'regular'} sx={{ minWidth: 116 }} onChange={(event) => changePanelType(event.target.value)}><MenuItem value="regular">{regularLabel}</MenuItem><MenuItem value="overlay">{overlayLabel}</MenuItem></TextField>}
+    <LockableSlider inline={!compactAndroid} label={selected.borderWidth ? c.border : c.borderless} min={0} max={12} step={1} value={selected.borderWidth} onChange={(value) => updatePanel(selected.id, { borderWidth: value })} sx={sliderSx} />
+    <Box data-comic-tool-group sx={{ display: 'flex', gap: 0.25 }}>
+      <ComicButton icon={ArrowUpward} label={c.contentForward} onClick={() => moveLayer(1)} /><ComicButton icon={ArrowDownward} label={c.contentBackward} onClick={() => moveLayer(-1)} />
+      <ComicButton color="error" icon={DeleteOutline} label={c.deletePanel} shortcut="Delete" onClick={deleteSelection} />
+    </Box>
+  </>;
+  const elementControls = selectedElement && <>
+    <Typography variant="subtitle2" noWrap sx={{ color: '#ad69da', maxWidth: 160 }}>{selectedElement.name || (selectedElement.kind === 'bubble' ? c.dialogue : c[selectedElement.kind])}</Typography>
+    <Box data-comic-tool-group sx={{ display: 'flex', gap: 0.25 }}>
+      <ComicButton icon={SettingsOutlined} label={c.editElement} onClick={() => setElementEditorId(selectedElement.id)} />
+      <ComicButton icon={Flip} label={c.flipHorizontal} onClick={() => updateElement(selectedElement.id, { flipX: !selectedElement.flipX })} />
+      <ComicButton icon={ContentCopy} label={c.duplicate} shortcut="Ctrl+J" onClick={duplicateSelection} />
+      <ComicButton icon={ArrowUpward} label={c.contentForward} onClick={() => moveLayer(1)} /><ComicButton icon={ArrowDownward} label={c.contentBackward} onClick={() => moveLayer(-1)} />
+      <ComicButton color="error" icon={DeleteOutline} label={c.deleteContent} shortcut="Delete" onClick={deleteSelection} />
+    </Box>
+  </>;
+  // 画布工具分四组：分镜模板、绘制工具、对话与贴纸、撤销重做。
+  const toolGroups = [
+    [{ key: 'templates', icon: DashboardOutlined, label: language === 'zh' ? '选择模板' : 'Templates', onClick: () => setTemplatePicker(true) },
+      { key: 'blank', icon: Add, label: c.blank, onClick: () => applyPreset(COMIC_TEMPLATES[0]) },
+      { key: 'save-template', icon: SaveOutlined, label: c.saveTemplate, shortcut: 'Ctrl+Shift+S', disabled: Boolean(demoProject), onClick: () => { setTemplateName(''); setTemplateDialog(true); } }],
+    tools.map(([id, icon, label, tip, shortcut]) => ({ key: id, icon, label, tip, shortcut, pressed: tool === id, onClick: () => changeTool(id), onDoubleClick: id === 'hand' ? () => setView({ zoom: 1, x: 0, y: 0 }) : undefined })),
+    [{ key: 'dialogue', icon: ChatBubbleOutline, label: c.dialogue, onClick: () => setBalloonPicker(true) },
+      { key: 'text', icon: TextFields, label: c.text, tip: c.textTip, shortcut: 'T', pressed: tool === 'text', onClick: () => changeTool('text') },
+      { key: 'sticker', icon: AutoAwesome, label: c.sticker, disabled: Boolean(demoProject), onClick: () => { elementUploadKind.current = 'sticker'; elementUpload.current.click(); } }],
+    [{ key: 'undo', icon: Undo, label: c.undo, shortcut: 'Ctrl+Z', disabled: !history.current.undo.length || !historyVersion, onClick: () => undo() },
+      { key: 'redo', icon: Redo, label: c.redo, shortcut: 'Ctrl+Y / Ctrl+Shift+Z', disabled: !history.current.redo.length, onClick: () => undo(true) }],
+  ];
+  const toolButton = ({ key, pressed, ...item }, props) => <ComicButton key={key} {...item} {...props} variant={pressed ? 'contained' : 'text'} aria-pressed={pressed === undefined ? undefined : pressed} />;
+  // 安卓的绘图工具弹窗：带文字的完整工具列表。
   const editingTools = (
-    <Box component="aside" data-comic-editing-tools onClickCapture={(event) => { if (compactAndroid && event.target.closest('button:not(:disabled)')) setToolsOpen(false); }} sx={{ p: { xs: 0.4, md: 0.8 }, minHeight: 0, bgcolor: 'background.paper', borderRight: 1, borderColor: 'divider', overflowY: 'auto', overflowX: 'hidden', '& .MuiButton-root': { justifyContent: compactAndroid ? 'flex-start' : { xs: 'center', md: 'flex-start' }, width: '100%', ...(compactAndroid ? { minHeight: 40, '& > .MuiBox-root': { display: 'inline' }, '& .MuiButton-startIcon': { mr: 1 } } : {}) }, '& [data-comic-tool-group]': { display: compactAndroid ? 'grid' : 'flex', gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 0.75 }, '& .MuiTypography-subtitle2': { fontSize: 11 } }}>
-      {compactAndroid && <Box sx={{ gridColumn: '1 / -1', mb: 1 }}>{pageTools}{comicPageSelection}</Box>}
-      <Typography variant="subtitle2" sx={{ mb: 0.5, display: { xs: 'none', md: 'block' } }}>{c.templates}</Typography>
-      <Box data-comic-tool-group sx={{ display: 'flex', flexDirection: 'column', gap: 0.4 }}>
-        <ComicButton variant="outlined" icon={DashboardOutlined} label={language === 'zh' ? '选择模板' : 'Templates'} onClick={() => setTemplatePicker(true)} />
-        <ComicButton icon={Add} label={c.blank} onClick={() => applyPreset(COMIC_TEMPLATES[0])} />
-        <ComicButton icon={SaveOutlined} label={c.saveTemplate} shortcut="Ctrl+Shift+S" onClick={() => { setTemplateName(''); setTemplateDialog(true); }} />
-      </Box>
-      <Divider sx={{ my: 0.75 }} />
-      <Box data-comic-tool-group sx={{ display: 'flex', flexDirection: 'column', gap: 0.35 }}>
-        {tools.map(([id, Icon, label, tip, shortcut]) => <ComicButton key={id} icon={Icon} label={label} tip={tip} shortcut={shortcut} onClick={() => changeTool(id)} onDoubleClick={id === 'hand' ? () => setView({ zoom: 1, x: 0, y: 0 }) : undefined} variant={tool === id ? 'contained' : 'text'} aria-pressed={tool === id} />)}
-      </Box>
-      <Divider sx={{ my: 0.75 }} />
-      <Box data-comic-tool-group sx={{ display: 'flex', flexDirection: 'column', gap: 0.35 }}>
-        <ComicButton icon={ChatBubbleOutline} label={c.dialogue} onClick={() => setBalloonPicker(true)} />
-        <ComicButton icon={TextFields} label={c.text} tip={c.textTip} shortcut="T" variant={tool === 'text' ? 'contained' : 'text'} onClick={() => changeTool('text')} />
-        <ComicButton icon={AutoAwesome} label={c.sticker} onClick={() => { elementUploadKind.current = 'sticker'; elementUpload.current.click(); }} />
-      </Box>
-      <Divider sx={{ my: 0.75 }} />
-      <Box data-comic-tool-group sx={{ display: 'flex', flexDirection: 'column', gap: 0.25 }}>
-        <ComicButton icon={Undo} label={c.undo} shortcut="Ctrl+Z" disabled={!history.current.undo.length || !historyVersion} onClick={() => undo()} />
-        <ComicButton icon={Redo} label={c.redo} shortcut="Ctrl+Y / Ctrl+Shift+Z" disabled={!history.current.redo.length} onClick={() => undo(true)} />
-      </Box>
-      <TextField select fullWidth size="small" label={c.panel} value={selectedId || ''} sx={{ my: 1, display: { xs: 'none', md: 'block' } }} onChange={(event) => { changeTool('select'); choose(page.panels.find((panel) => panel.id === event.target.value)); }}>
-        <MenuItem value="">{c.noPanel}</MenuItem>
-        {page.panels.map((panel, index) => <MenuItem key={panel.id} value={panel.id} disabled={page.layers.some((layer) => layer.id === panel.layerId && (layer.locked || !layer.visible))} sx={{ color: panel.type === 'overlay' ? '#bd7110' : 'primary.main' }}>{index + 1} · {panel.type === 'overlay' ? overlayLabel : regularLabel}{panel.task ? ' ✓' : ''}</MenuItem>)}
-      </TextField>
-      {tool === 'cut' && <LockableSlider label={c.gutter} min={0} max={48} step={1} value={gutter} onChange={setGutter} sx={{ my: 0.5, '& .MuiTypography-root': { fontSize: 11 } }} />}
-      {['brush', 'eraser'].includes(tool) && <LockableSlider label={c.brushSize} min={1} max={64} step={1} value={brushSize} onChange={setBrushSize} sx={{ my: 0.5, '& .MuiTypography-root': { fontSize: 11 } }} />}
-      {selected && <>
-        <Divider sx={{ my: 0.75 }} /><Typography variant="subtitle2" sx={{ color: panelColor, mb: 0.5 }}>{compactAndroid ? `#${selectedNumber}` : `${c.panel} ${selectedNumber} · ${selected.type === 'overlay' ? overlayLabel : regularLabel}`}</Typography>
-        {compactAndroid ? <ComicButton icon={selected.type === 'overlay' ? LayersOutlined : CropFree} label={selected.type === 'overlay' ? regularLabel : overlayLabel} onClick={() => { const converted = convertPanelType(selected, selected.type === 'overlay' ? 'regular' : 'overlay', page, section); if (converted) updatePanel(selected.id, converted); else setNotice({ severity: 'warning', text: c.smallPanel }); }} /> : <TextField select size="small" fullWidth label={language === 'zh' ? '画框类型' : 'Frame type'} value={selected.type || 'regular'} sx={{ my: 1 }} onChange={(event) => { const converted = convertPanelType(selected, event.target.value, page, section); if (converted) updatePanel(selected.id, converted); else setNotice({ severity: 'warning', text: c.smallPanel }); }}><MenuItem value="regular">{regularLabel}</MenuItem><MenuItem value="overlay">{overlayLabel}</MenuItem></TextField>}
-        <LockableSlider label={selected.borderWidth ? c.border : c.borderless} min={0} max={12} step={1} value={selected.borderWidth} onChange={(value) => updatePanel(selected.id, { borderWidth: value })} sx={{ my: 0.5, '& .MuiTypography-root': { fontSize: 11 } }} />
-        <Box data-comic-tool-group sx={{ display: 'flex', flexDirection: 'column', gap: 0.25 }}><ComicButton icon={ArrowUpward} label={c.contentForward} onClick={() => moveLayer(1)} /><ComicButton icon={ArrowDownward} label={c.contentBackward} onClick={() => moveLayer(-1)} /></Box>
-        <ComicButton color="error" icon={DeleteOutline} label={c.deletePanel} shortcut="Delete" onClick={deleteSelection} />
-      </>}
-      {selectedElement && <>
-        <Divider sx={{ my: 0.75 }} /><Typography variant="subtitle2" noWrap sx={{ display: { xs: 'none', md: 'block' }, color: '#ad69da' }}>{selectedElement.name || (selectedElement.kind === 'bubble' ? c.dialogue : c[selectedElement.kind])}</Typography>
-        <Box data-comic-tool-group sx={{ display: 'flex', flexDirection: 'column', gap: 0.25 }}>
-          <ComicButton icon={SettingsOutlined} label={c.editElement} onClick={() => setElementEditorId(selectedElement.id)} />
-          <ComicButton icon={Flip} label={c.flipHorizontal} onClick={() => updateElement(selectedElement.id, { flipX: !selectedElement.flipX })} />
-          <ComicButton icon={ContentCopy} label={c.duplicate} shortcut="Ctrl+J" onClick={duplicateSelection} />
-          <ComicButton icon={ArrowUpward} label={c.contentForward} onClick={() => moveLayer(1)} /><ComicButton icon={ArrowDownward} label={c.contentBackward} onClick={() => moveLayer(-1)} />
-          <ComicButton color="error" icon={DeleteOutline} label={c.deleteContent} shortcut="Delete" onClick={deleteSelection} />
-        </Box>
-      </>}
-      <input ref={upload} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={(event) => { const file = event.target.files[0]; event.target.value = ''; if (file) perform(() => addImage(file, uploadTarget.current), c.imageError); }} />
-      <input ref={elementUpload} data-testid="comic-asset-upload" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml,.svg" hidden onChange={(event) => {
-        const file = event.target.files[0]; event.target.value = ''; if (!file) return;
-        const pageId = pageRef.current.id, kind = elementUploadKind.current;
-        perform(async () => {
-          const asset = await readComicAsset(file); if (pageRef.current.id !== pageId) return;
-          const scale = Math.min(pageRef.current.width * 0.4 / asset.width, pageRef.current.height * 0.4 / asset.height, 1);
-          const width = asset.width * scale, height = asset.height * scale;
-          insertElement(kind, { x: (pageRef.current.width - width) / 2, y: (pageRef.current.height - height) / 2, width, height }, { dataUrl: asset.dataUrl, name: file.name });
-        }, c.imageError);
-      }} />
+    <Box component="aside" data-comic-editing-tools onClickCapture={(event) => { if (event.target.closest('button:not(:disabled)')) setToolsOpen(false); }} sx={{ p: 0.4, '& .MuiButton-root': { justifyContent: 'flex-start', width: '100%', minHeight: 40, '& > .MuiBox-root': { display: 'inline' }, '& .MuiButton-startIcon': { mr: 1 } }, '& [data-comic-tool-group]': { display: 'grid', gridTemplateColumns: 'repeat(2, minmax(0,1fr))', gap: 0.75 }, '& .MuiTypography-subtitle2': { fontSize: 11 } }}>
+      <Box sx={{ mb: 1 }}>{pageTools}{comicPageSelection}</Box>
+      {toolGroups.map((group, index) => <Fragment key={index}>{index > 0 && <Divider sx={{ my: 0.75 }} />}<Box data-comic-tool-group>{group.map((item) => toolButton(item))}</Box></Fragment>)}
+      {toolOptions}
+      {selected && <><Divider sx={{ my: 0.75 }} />{panelControls}</>}
+      {selectedElement && <><Divider sx={{ my: 0.75 }} />{elementControls}</>}
     </Box>
   );
-  return <Box data-testid="comic-workspace" onClickCapture={(event) => { const button = event.target.closest('button'); const label = button?.dataset.actionLabel || button?.getAttribute('aria-label'); if (label) setLastAction(label); }} sx={{ position: 'relative', height: '100%', minHeight: { xs: 0, md: 480 }, maxHeight: compactAndroid ? '100%' : { xs: 'calc(100dvh - 110px)', md: 'none' }, display: 'grid', gridTemplateColumns: compactAndroid ? 'minmax(0,1fr)' : { xs: '46px minmax(0,1fr)', md: '146px minmax(0,1fr) 164px' }, bgcolor: 'background.default', borderRadius: 1, overflow: 'hidden', '& .MuiButton-root': { fontSize: compactAndroid ? 13 : 11, minWidth: compactAndroid ? 44 : 0, minHeight: compactAndroid ? 44 : undefined, lineHeight: 1.45, textTransform: 'none' }, '& .MuiSvgIcon-root': { fontSize: compactAndroid ? 20 : 17 }, '& .MuiIconButton-root': { minWidth: compactAndroid ? 44 : 0, minHeight: compactAndroid ? 44 : 0 }, '& .MuiOutlinedInput-root': { fontSize: compactAndroid ? 13 : 11 }, '& .MuiInputBase-input, & .MuiSelect-select': { py: 0.8 }, '& .MuiInputLabel-root': { fontSize: compactAndroid ? 13 : 11 }, '& .MuiTypography-caption': { fontSize: compactAndroid ? 12 : 10 }, '& .MuiChip-root': { height: 21, fontSize: 10 }, '& .MuiToggleButton-root': { fontSize: 11, py: 0.4, px: 1 }, '& .MuiSlider-root': { py: 1.2 }, '& .MuiSlider-thumb': { width: 10, height: 10 } }}>
+  // 画布左边缘的纯图标工具条，和常见图像处理软件一样；名称与快捷键在提示里。
+  const toolStrip = (
+    <Box component="nav" data-comic-tool-strip aria-label={language === 'zh' ? '画布工具' : 'Canvas tools'} sx={{ width: 46, flexShrink: 0, py: 0.75, display: 'flex', flexDirection: 'column', alignItems: 'center', gap: 0.35, overflowY: 'auto', bgcolor: 'background.paper', borderLeft: 1, borderRight: 1, borderColor: 'divider' }}>
+      {toolGroups.map((group, index) => <Fragment key={index}>
+        {index > 0 && <Divider flexItem sx={{ my: 0.5, mx: 1 }} />}
+        {group.map((item) => toolButton(item, { iconOnly: true, tipPlacement: 'right', sx: { width: 34, minWidth: 34, minHeight: 34, p: 0 } }))}
+      </Fragment>)}
+    </Box>
+  );
+  // 画布选项栏：画布大小、缩放，以及随当前工具或选中内容变化的选项。
+  const optionsBar = (
+    <Box data-comic-options-bar sx={{ px: 1, py: 0.5, minHeight: 44, flexShrink: 0, display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 1, borderBottom: 1, borderColor: 'divider', bgcolor: 'background.paper',
+      '& [data-comic-tool-group] .MuiButton-root': { minWidth: 30, px: 0.6 }, '& [data-comic-tool-group] .MuiButton-root > .MuiBox-root': { display: 'none' }, '& [data-comic-tool-group] .MuiButton-startIcon': { mr: 0 } }}>
+      {layoutSelect}{canvasSizeButton}{zoomSelect}
+      {comicPageSelection}
+      <Divider orientation="vertical" flexItem />
+      {panelSelect}
+      {toolOptions}
+      {panelControls}
+      {elementControls}
+    </Box>
+  );
+  const saveStatus = demoProject ? (language === 'zh' ? '演示项目' : 'Demo project') : `${dirty ? c.unsaved : c.saved} · ${c.draft}`;
+  return <LocalComicTranslations.Provider value><Box data-testid="comic-workspace" onClickCapture={(event) => { const button = event.target.closest('button'); const label = button?.dataset.actionLabel || button?.getAttribute('aria-label'); if (label) setLastAction(label); }} sx={{ position: 'relative', height: '100%', minHeight: { xs: 0, md: 480 }, maxHeight: compactAndroid ? '100%' : { xs: 'calc(100dvh - 110px)', md: 'none' }, display: 'flex', flexDirection: 'column', bgcolor: 'background.default', borderRadius: 1, overflow: 'hidden', '& .MuiButton-root': { fontSize: compactAndroid ? 13 : 11, minWidth: compactAndroid ? 44 : 0, minHeight: compactAndroid ? 44 : undefined, lineHeight: 1.45, textTransform: 'none' }, '& .MuiSvgIcon-root': { fontSize: compactAndroid ? 20 : 17 }, '& .MuiIconButton-root': { minWidth: compactAndroid ? 44 : 0, minHeight: compactAndroid ? 44 : 0 }, '& .MuiOutlinedInput-root': { fontSize: compactAndroid ? 13 : 11 }, '& .MuiInputBase-input, & .MuiSelect-select': { py: 0.8 }, '& .MuiInputLabel-root': { fontSize: compactAndroid ? 13 : 11 }, '& .MuiTypography-caption': { fontSize: compactAndroid ? 12 : 10 }, '& .MuiChip-root': { height: 21, fontSize: 10 }, '& .MuiToggleButton-root': { fontSize: 11, py: 0.4, px: 1 }, '& .MuiSlider-root': { py: 1.2 }, '& .MuiSlider-thumb': { width: 10, height: 10 } }}>
     <input ref={projectUpload} type="file" hidden accept=".zip,application/zip" aria-label={c.importProject} onChange={(event) => {
+      if (demoProject) return;
       const file = event.target.files?.[0]; event.target.value = ''; if (!file) return;
       perform(async () => {
         const project = await readComicProject(file);
         const images = new Set(project.pages.flatMap((item) => [...item.panels.map((panel) => panel.image?.dataUrl), ...item.elements.map((element) => element.dataUrl)]).filter(Boolean));
         // 自定义素材遵循上传时同样的校验，损坏图片、危险 SVG 或坏字体不落库。
         for (const dataUrl of images) {
-          const blob = await fetchUrlAsBlob(dataUrl);
+          const blob = await (await fetch(dataUrl)).blob();
           const extension = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'webp', 'image/svg+xml': 'svg' }[blob.type];
           await readComicAsset(new File([blob], `asset.${extension}`, { type: blob.type }));
         }
@@ -1074,23 +1431,45 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
         const currentBeforeImport = pageRef.current;
         const pagesBeforeImport = new Map(pagesRef.current.map((item) => [item.id, item]));
         const keepCurrent = dirty || history.current.undo.length > 0 || selectedIdRef.current || pagesBeforeImport.has(currentBeforeImport.id);
-        const library = await importComicProject(project, keepCurrent ? currentBeforeImport : null);
+        const library = await importComicProject(project, keepCurrent ? currentBeforeImport : null, activeProjectId);
         // 导入事务期间仍可能收到生成结果，保留旧页面刚回填的图像。
         if (pageRef.current !== currentBeforeImport) await savePage();
         library.pages = library.pages.map((item) => {
           const latest = pagesRef.current.find((saved) => saved.id === item.id);
-          return latest && latest !== pagesBeforeImport.get(item.id) ? latest : item;
+          return item.id === currentBeforeImport.id && latest === pagesBeforeImport.get(item.id) ? item : latest || item;
         });
         pagesRef.current = library.pages; setPages(library.pages); setTemplates(library.templates);
-        loadPage(library.draft);
+        projectsRef.current = [...library.projects, ...projectsRef.current]; setProjects(projectsRef.current);
+        if (library.draft) loadPage(library.draft); else { if (library.projects.length) await selectProject(library.projects[0].id); setAIView('project'); setDockTab('assistant'); }
         setNotice({ severity: 'success', text: c.projectImported.replace('{count}', String(project.pages.length)) });
       }, c.importError);
     }} />
-    {!compactAndroid && editingTools}
+    <input ref={upload} type="file" accept="image/png,image/jpeg,image/webp,image/gif" hidden onChange={(event) => { const file = event.target.files[0]; event.target.value = ''; if (file) perform(() => addImage(file, uploadTarget.current), c.imageError); }} />
+    <input ref={elementUpload} data-testid="comic-asset-upload" type="file" accept="image/png,image/jpeg,image/webp,image/svg+xml,.svg" hidden onChange={(event) => {
+      const file = event.target.files[0]; event.target.value = ''; if (!file) return;
+      const pageId = pageRef.current.id, kind = elementUploadKind.current;
+      perform(async () => {
+        const asset = await readComicAsset(file); if (pageRef.current.id !== pageId) return;
+        const scale = Math.min(pageRef.current.width * 0.4 / asset.width, pageRef.current.height * 0.4 / asset.height, 1);
+        const width = asset.width * scale, height = asset.height * scale;
+        insertElement(kind, { x: (pageRef.current.width - width) / 2, y: (pageRef.current.height - height) / 2, width, height }, { dataUrl: asset.dataUrl, name: file.name });
+      }, c.imageError);
+    }} />
 
-    <Box sx={{ position: 'relative', minWidth: 0, display: 'flex', flexDirection: 'column', minHeight: 0 }}>
-      <Box data-comic-toolbar data-testid="comic-canvas-toolbar" sx={{ p: { xs: 0.5, md: 0.65 }, display: 'flex', flexDirection: 'row', flexWrap: compactAndroid ? 'nowrap' : 'wrap', alignItems: 'center', gap: 0.5, borderBottom: 1, borderColor: 'divider' }}>
-        <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, minWidth: 0, flex: compactAndroid ? 1 : 'none' }}>
+    {/* 项目和制作方式靠左，导入导出靠右；画布版式随下方的画布工具显示。 */}
+    <Box data-comic-toolbar data-testid="comic-canvas-toolbar" sx={{ px: { xs: 0.5, md: 1 }, py: { xs: 0.5, md: 0.65 }, flexShrink: 0, display: 'flex', flexWrap: 'wrap', alignItems: 'center', gap: { xs: 0.5, md: 1 }, borderBottom: 1, borderColor: 'divider', bgcolor: 'background.paper' }}>
+        {directorEnabled && <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, width: { xs: 'min(100%, 174px)', lg: 334 }, minWidth: 0 }}>
+          {!compactAndroid && <IconButton size="small" aria-label={dockCollapsed ? w('展开参数', 'Expand parameters') : w('收起参数', 'Collapse parameters')} onClick={() => setDockCollapsed(!dockCollapsed)}>
+            <ArrowBack sx={{ transform: dockCollapsed ? 'rotate(180deg)' : 'none', width: 18 }} />
+          </IconButton>}
+          <ComicProjectPicker projects={projects} activeProjectId={activeProjectId} creating={creatingProject} language={language} disabled={busy || directorBusy || Boolean(demoProject)}
+                onSelect={(id) => void selectProject(id)} onCreate={startNewProject}
+                onDelete={(project) => setConfirmation({ kind: 'delete',
+                  title: w('删除漫画项目？', 'Delete comic project?'),
+                  body: w(`将删除《${project.title || ''}》的故事、角色卡和规划记录，现有画布会保留在独立画布中。此操作无法撤销。`, `This deletes the story, character cards and plans of "${project.title || ''}". Existing canvases are kept under Independent canvases. This cannot be undone.`),
+                  action: () => deleteProject(project.id) })} />
+        </Box>}
+        <Box sx={{ display: 'flex', alignItems: 'center', flexWrap: 'wrap', gap: 0.5, minWidth: 0 }}>
           {directorEnabled && <ToggleButtonGroup exclusive value={mode} disabled={generatingSequence || directorBusy} aria-label={language === 'zh' ? '制作方式' : 'Creation mode'}
             onChange={(_, value) => { if (value) { setMode(value); setDockCollapsed(compactAndroid); if (value === 'manual' && !selected) choose(page.panels.find((panel) => page.layers.some((layer) => layer.id === panel.layerId && layer.visible && !layer.locked))); } }}
             sx={{ position: 'relative', display: 'grid', gridTemplateColumns: '1fr 1fr', flex: { xs: 1, md: 'none' }, width: { md: language === 'zh' ? 190 : 250 }, minWidth: 0, minHeight: 44, p: '4px', border: 0, borderRadius: 2, bgcolor: 'action.selected',
@@ -1100,31 +1479,88 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
             <ToggleButton value="ai" aria-label={language === 'zh' ? 'AI制作' : 'AI creation'}>{compactAndroid ? 'AI' : (language === 'zh' ? 'AI制作' : 'AI creation')}</ToggleButton>
             <ToggleButton value="manual" aria-label={language === 'zh' ? '手动编排' : 'Manual layout'}>{compactAndroid ? (language === 'zh' ? '手动' : 'Manual') : (language === 'zh' ? '手动编排' : 'Manual layout')}</ToggleButton>
           </ToggleButtonGroup>}
+          {directorEnabled && mode === 'ai' && <ToggleButtonGroup exclusive size="small" value={aiView} aria-label={w('AI 制作视图', 'AI creation view')}
+            onChange={(_, value) => { if (value) setAIView(value); }} sx={{ flexShrink: 0, '& .MuiToggleButton-root': { minHeight: { xs: 44, md: 34 }, px: 1.25, fontSize: 12, textTransform: 'none' } }}>
+            <ToggleButton value="project">{w('项目看板', 'Project')}</ToggleButton>
+            <ToggleButton value="canvas">{w('画布', 'Canvas')}</ToggleButton>
+          </ToggleButtonGroup>}
           {compactAndroid && <ComicButton icon={BrushOutlined} label={language === 'zh' ? '绘图工具' : 'Drawing tools'} variant="outlined" onClick={() => setToolsOpen(true)} />}
           {compactAndroid && directorEnabled && <ComicButton icon={SettingsOutlined} label={language === 'zh' ? '参数' : 'Parameters'} variant="outlined" onClick={() => setDockCollapsed(false)} />}
           {compactAndroid && <ComicButton icon={MenuIcon} label={c.pages} onClick={() => setPagesOpen(true)} />}
         </Box>
-        {!compactAndroid && pageTools}
-        {!compactAndroid && comicPageSelection}
-        {isMobile && !compactAndroid && <ComicButton icon={MenuIcon} label={c.pages} onClick={() => setPagesOpen(true)} />}
-      </Box>
+        {!compactAndroid && <>
+          <Box sx={{ ml: 'auto' }} />
+          <Typography variant="caption" color="text.secondary" noWrap sx={{ display: { xs: 'none', md: 'block' } }}>{saveStatus}</Typography>
+          <Divider orientation="vertical" flexItem sx={{ display: { xs: 'none', md: 'block' } }} />
+          <ComicButton icon={UploadFile} label={c.importProject} tip={c.importProjectTip} disabled={Boolean(demoProject) || busy} onClick={() => projectUpload.current.click()} />
+          <ComicButton icon={Download} label={busy ? c.exportBusy : w('导出', 'Export')} disabled={Boolean(demoProject) || busy} aria-haspopup="menu" onClick={(event) => setExportMenu(event.currentTarget)} />
+          {isMobile && <ComicButton icon={MenuIcon} label={c.pages} onClick={() => setPagesOpen(true)} />}
+        </>}
+    </Box>
+    <Menu open={Boolean(exportMenu)} anchorEl={exportMenu} onClose={() => setExportMenu(null)} onClick={() => setExportMenu(null)}
+      anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}>
+      <Tooltip placement="left" title={c.exportProjectTip}><MenuItem onClick={() => perform(async () => {
+        if (selectedIdRef.current) onSaveTask?.();
+        const selection = projectsRef.current.find((item) => item.id === activeProjectId);
+        const draft = pageRef.current;
+        const blob = await exportComicProject({ pages: scopedPages, templates: comicProjectTemplates(selection, [...scopedPages, draft], templates),
+          draft, projects: selection ? [selection] : [] });
+        await downloadBlobToFile(blob, 'comic-project.zip');
+        setNotice({ severity: 'success', text: c.projectExported });
+      }, c.exportError)}><ListItemIcon><SaveOutlined fontSize="small" /></ListItemIcon>{c.exportProject}</MenuItem></Tooltip>
+      <Tooltip placement="left" title={c.exportImagesTip}><MenuItem disabled={!storyCanvases.length} onClick={() => perform(async () => {
+        const blob = await exportComicZip(storyCanvases); await downloadBlobToFile(blob, 'comic-pages.zip'); }, c.exportError)}><ListItemIcon><ImageOutlined fontSize="small" /></ListItemIcon>{w('导出图片 ZIP', 'Export images (ZIP)')}</MenuItem></Tooltip>
+    </Menu>
 
-      <Box sx={{ flex: 1, minHeight: 0, display: 'flex', flexDirection: { xs: 'column', lg: 'row' } }}>
-        {directorEnabled && <Box component="aside" data-comic-dock data-testid="comic-dock" role={active && compactAndroid && !dockCollapsed ? 'dialog' : undefined} aria-modal={active && compactAndroid && !dockCollapsed ? true : undefined} aria-label={language === 'zh' ? '漫画参数' : 'Comic parameters'} sx={{ width: { xs: '100%', lg: dockCollapsed ? 44 : 350 }, flexShrink: 0, minHeight: 0, height: { xs: mode === 'ai' && !dockCollapsed ? '54%' : 'auto', lg: 'auto' }, maxHeight: { xs: dockCollapsed ? 48 : '54%', lg: 'none' }, display: 'flex', flexDirection: 'column', border: 0, bgcolor: 'background.paper', '& .MuiInputBase-root, & .MuiButton-root, & .MuiTypography-body2': { fontSize: 13 }, ...(compactAndroid ? { display: dockCollapsed ? 'none' : 'flex', position: 'absolute', inset: 0, width: 'auto', height: 'auto', maxHeight: 'none', zIndex: 1200 } : {}) }}>
-          <Box sx={{ display: 'flex', alignItems: 'center', px: 1, minHeight: 48, gap: 0.5, borderBottom: dockCollapsed ? 0 : 1, borderColor: 'divider' }}>
-            <IconButton size="small" aria-label={dockCollapsed ? (language === 'zh' ? '展开参数' : 'Expand parameters') : (language === 'zh' ? '收起参数' : 'Collapse parameters')} onClick={() => setDockCollapsed(!dockCollapsed)}>{compactAndroid ? <Close /> : <ArrowBack sx={{ transform: dockCollapsed ? 'rotate(180deg)' : 'none', width: 18 }} />}</IconButton>
-            {!dockCollapsed && <><Typography sx={{ flex: 1, fontSize: 13, fontWeight: 600 }}>{mode === 'ai' ? (language === 'zh' ? 'AI制作' : 'AI creation') : `${c.panel} ${selectedNumber || '—'}`}</Typography>
-              {mode === 'manual' && <Button size="small" startIcon={<SaveOutlined />} disabled={!selected || directorBusy || generationAction?.loading} onClick={() => { const snapshot = onSaveTask?.(); if (snapshot) { rememberTask(target, snapshot); setNotice({ severity: 'success', text: c.taskSaved }); } }} sx={{ whiteSpace: 'nowrap', mr: 0.5 }}>{c.saveTask}</Button>}
-              {mode === 'ai' && active && <ComicProviderControl client={comicClient} language={language}
-                disabled={directorBusy} compact={compactAndroid} onChange={setLLMSettings} />}</>}
-          </Box>
+    {active && mode === 'ai' && !demoProject && !!providerIssue && providerIssue !== 'loading' && (!aiDockOpen || dockTab !== 'assistant') && <Alert severity="info" sx={{ flexShrink: 0, alignItems: 'center', py: 0 }}
+      action={<Button size="small" onClick={openProviderSettings}>{w('去设置', 'Set up')}</Button>}>
+      {providerHint}
+    </Alert>}
+
+    {/* 主体：最左是编排面板，中间是工具条和画布，右侧是漫画页历史。 */}
+    <Box sx={{ flex: 1, minHeight: 0, display: 'grid', gridTemplateRows: 'minmax(0,1fr)', gridTemplateColumns: isMobile ? 'minmax(0,1fr)' : 'minmax(0,1fr) 164px' }}>
+      <Box sx={{ minWidth: 0, minHeight: 0, display: 'flex', flexDirection: { xs: 'column', lg: 'row' } }}>
+        {directorEnabled && <Box component="aside" data-comic-dock data-testid="comic-dock" role={active && compactAndroid && !dockCollapsed ? 'dialog' : undefined} aria-modal={active && compactAndroid && !dockCollapsed ? true : undefined} aria-label={language === 'zh' ? '漫画参数' : 'Comic parameters'} sx={{ width: { xs: '100%', lg: dockCollapsed ? 44 : 350 }, flexShrink: 0, minHeight: 0, height: { xs: mode === 'ai' && !dockCollapsed ? '54%' : 'auto', lg: 'auto' }, maxHeight: { xs: dockCollapsed ? 48 : '54%', lg: 'none' }, display: dockCollapsed ? 'none' : 'flex', flexDirection: 'column', border: 0, bgcolor: 'background.paper', '& .MuiInputBase-root, & .MuiButton-root, & .MuiTypography-body2': { fontSize: 13 }, ...(compactAndroid ? { display: dockCollapsed ? 'none' : 'flex', position: 'absolute', inset: 0, width: 'auto', height: 'auto', maxHeight: 'none', zIndex: 1200 } : {}) }}>
+          {!dockCollapsed && <Box sx={{ display: 'flex', alignItems: 'center', px: 1.5, minHeight: 44, flexShrink: 0, gap: 0.5, borderBottom: 1, borderColor: 'divider' }}>
+            {compactAndroid && <IconButton size="small" aria-label={w('关闭参数', 'Close parameters')} onClick={() => setDockCollapsed(true)}><Close /></IconButton>}
+            <Typography sx={{ flex: 1, fontSize: 13, fontWeight: 600 }}>{mode === 'ai' ? (language === 'zh' ? 'AI制作' : 'AI creation') : `${c.panel} ${selectedNumber || '—'}`}</Typography>
+            {mode === 'manual' && <Button size="small" startIcon={<SaveOutlined />} disabled={!selected || directorBusy || generationAction?.loading} onClick={() => { const snapshot = onSaveTask?.(); if (snapshot) { rememberTask(target, snapshot); setNotice({ severity: 'success', text: c.taskSaved }); } }} sx={{ whiteSpace: 'nowrap', mr: 0.5 }}>{c.saveTask}</Button>}
+            {mode === 'ai' && active && <ComicProviderControl language={language}
+              disabled={directorBusy} compact={compactAndroid} onChange={receiveSettings} phase={providerPhase} setPhase={setProviderPhase} />}
+          </Box>}
           <Box sx={{ display: dockCollapsed ? 'none' : (compactAndroid && mode === 'ai' ? 'flex' : 'block'), overflowY: compactAndroid && mode === 'ai' ? 'hidden' : 'auto', overflowX: 'hidden', flex: 1, minHeight: 0, flexDirection: 'column' }}>
             {compactAndroid && comicPageSelection}
-            <Box sx={{ display: mode === 'ai' ? (compactAndroid ? 'flex' : 'block') : 'none', flexDirection: 'column', flex: 1, minHeight: 0 }}>
-              <ComicAIStudio compact={compactAndroid} open={active && aiDockOpen} actionContainer={active && mode === 'ai' ? canvasActions : null}
-                onOpenResults={() => setDockCollapsed(false)} page={page} client={comicClient} language={language} llmSettings={llmSettings} selectedControl={selectedControl}
-                imageModels={directorImageModels} getPage={getAIPage} onUpdatePage={updateAIPage} onApplyResult={applyAIResult} generationBusy={generationAction?.loading && !directorBusy}
-                onBusyChange={(value) => { setDirectorBusy(value); onDirectorBusyChange?.(value); }} />
+            <Box sx={{ display: mode === 'ai' ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0, height: '100%' }}>
+              {/* 当前页操作栏由助手渲染到这里，切到「本页」时也能看到。 */}
+              <Box ref={setPageBarContainer} sx={{ flexShrink: 0 }} />
+              <Tabs value={dockTab} onChange={(_, value) => setDockTab(value)} variant="fullWidth" sx={{ flexShrink: 0, minHeight: 38, borderBottom: 1, borderColor: 'divider', '& .MuiTab-root': { minHeight: 38, py: 0.5, fontSize: 13, textTransform: 'none' } }}>
+                <Tab value="assistant" label={w('助手', 'Assistant')} />
+                <Tab value="page" label={w('本页', 'This page')} />
+              </Tabs>
+              <Box sx={{ display: dockTab === 'assistant' ? 'flex' : 'none', flexDirection: 'column', flex: 1, minHeight: 0 }}>
+                <ComicProjectStudio ref={projectStudio} open={active && aiDockOpen && dockTab === 'assistant'} language={language} client={comicClient} llmSettings={llmSettings}
+                  providerHint={providerHint} providerIssue={providerIssue} onProviderSettings={openProviderSettings}
+                  imageModels={directorImageModels} projects={projects} activeProjectId={activeProjectId} creating={creatingProject} onCancelCreate={() => setCreatingProject(false)}
+                  boardContainer={active ? boardContainer : null} pageBarContainer={active ? pageBarContainer : null}
+                  focusedPageId={focusedEntry?.id || null} onFocusPage={(pageId) => perform(() => focusProjectPage(pageId))}
+                  onDrawFrames={(pageId) => perform(() => focusedEntry?.comicPageId ? openEditorPage(focusedEntry.comicPageId).then(() => setTemplatePicker(true)) : openPageCanvas(activeProject, pageId, true))}
+                  onShowCanvas={() => setAIView('canvas')} onAssignCanvas={(canvasId, pageId) => perform(() => assignCanvas(canvasId, pageId))}
+                  currentEditorPage={page} savedPages={scopedPages} updateEditorPage={updateAIPage} generationBusy={directorBusy || Boolean(generationAction?.loading)}
+                  onSelectProject={selectProject} onSaveProject={saveProject}
+                  getEditorPage={getAIPage} createEditorPage={(layout) => createComicPage(layout, 'blank', getComicLayoutSize(layout, canvasDefaults))}
+                  saveEditorPage={saveProjectEditorPage} onOpenEditorPage={openEditorPage}
+                  onBusyChange={(value) => { setDirectorBusy(value); onDirectorBusyChange?.(value); }} />
+              </Box>
+              <Box sx={{ display: dockTab === 'page' ? (compactAndroid ? 'flex' : 'block') : 'none', flexDirection: 'column', flex: 1, minHeight: 0, overflowY: 'auto' }}>
+                {pageMissing && <Typography variant="body2" color="text.secondary" sx={{ p: 1.5 }}>{w(`第 ${focusedEntry.number} 页还没有画布。`, `Page ${focusedEntry.number} has no canvas yet.`)}</Typography>}
+                <ComicAIStudio compact={compactAndroid} open={active && aiDockOpen && dockTab === 'page' && !pageMissing} actionContainer={active && mode === 'ai' ? canvasActions : null}
+                  onOpenResults={() => { setDockCollapsed(false); setDockTab('page'); setAIView('canvas'); }} page={page} language={language} selectedControl={selectedControl}
+                  imageModels={directorImageModels} getPage={getAIPage} onUpdatePage={updateAIPage} onApplyResult={applyAIResult} generationBusy={generationAction?.loading && !directorBusy}
+                  isCurrentVersion={projects.some((owner) => owner.id === page.projectId && owner.pages.some((entry) => entry.comicPageId === page.id))}
+                  plannerBusy={directorBusy}
+                  onProduce={(projectId, pageId, model) => { setDockCollapsed(false); projectStudio.current?.chooseProduction(projectId, pageId, model); }}
+                  onBusyChange={(value) => { setDirectorBusy(value); onDirectorBusyChange?.(value); }} />
+              </Box>
             </Box>
             <Box sx={{ display: mode === 'manual' ? 'flex' : 'none', flexDirection: 'column', gap: 1.5, p: 1 }}>
               {/* 参数快照由父层保存，隐藏时卸载输入控件，避免自动高度观察器在零尺寸下触发循环。 */}
@@ -1134,8 +1570,24 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
           {mode === 'manual' && !dockCollapsed && manualEditor && <Box ref={onParameterToolbarChange} data-testid="comic-parameter-toolbar"
             sx={{ flexShrink: 0, px: 1, py: 0.75, borderTop: 1, borderColor: 'divider', '& > :first-child': { mb: 0 } }} />}
         </Box>}
+      <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, display: 'flex' }}>
+      {!compactAndroid && !boardVisible && !pageMissing && toolStrip}
       <Box sx={{ flex: 1, minWidth: 0, minHeight: 0, position: 'relative', display: 'flex', flexDirection: 'column', bgcolor: 'action.hover',
         backgroundImage: 'radial-gradient(#88888825 1px, transparent 1px)', backgroundSize: '18px 18px' }}>
+      {!compactAndroid && !boardVisible && !pageMissing && optionsBar}
+      {/* 看板在画布视图时只隐藏不卸载，切回来仍停在原来的标签和页面。 */}
+      {directorEnabled && mode === 'ai' && <Box ref={setBoardContainer} data-comic-project-board sx={{ display: boardVisible ? 'block' : 'none', flex: 1, minHeight: 0, bgcolor: 'background.default' }} />}
+      {/* 当前页还没有画布：不显示其他页的画布，直接给出在这一页开始的入口。 */}
+      {pageMissing && !boardVisible && <Stack data-testid="comic-page-empty" alignItems="center" justifyContent="center" spacing={1.5} sx={{ flex: 1, p: 3, textAlign: 'center' }}>
+        <Typography variant="h6" sx={{ fontSize: 17 }}>{w(`第 ${focusedEntry.number} 页还没有画布`, `Page ${focusedEntry.number} has no canvas yet`)}</Typography>
+        {focusedEntry.beat && <Typography variant="body2" color="text.secondary" sx={{ maxWidth: 520 }}>{focusedEntry.beat}</Typography>}
+        <Stack direction="row" gap={1} flexWrap="wrap" justifyContent="center">
+          {focusedEntry.comicPageId
+            ? <Button variant="contained" onClick={() => perform(() => openEditorPage(focusedEntry.comicPageId))}>{w('打开画布', 'Open canvas')}</Button>
+            : <><Button variant="contained" startIcon={<BrushOutlined />} disabled={busy || directorBusy} onClick={() => perform(() => openPageCanvas(activeProject, focusedEntry.id))}>{w('空白画布手绘分镜', 'Draw frames on a blank canvas')}</Button>
+              <Button variant="outlined" startIcon={<DashboardOutlined />} disabled={busy || directorBusy} onClick={() => perform(() => openPageCanvas(activeProject, focusedEntry.id, true))}>{w('从分镜模板开始', 'Start from a template')}</Button></>}
+        </Stack>
+      </Stack>}
       <Box ref={viewport} tabIndex={-1} data-testid="comic-viewport" onContextMenu={(event) => {
         if (event.target.closest('[data-comic-panel-image-actions]')) return;
         event.preventDefault();
@@ -1146,7 +1598,7 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
         if (element) chooseElement(element); else if (panel) choose(panel);
         setContextMenu({ mouseX: event.clientX + 2, mouseY: event.clientY - 6 });
       }} onPointerDownCapture={viewPointerDown} onPointerDown={tool === 'cut' ? pointerDown : undefined} onPointerMove={viewPointerMove} onPointerUp={(event) => { if (tool === 'cut') pointerUp(event); viewDrag.current = null; if (event.currentTarget.hasPointerCapture(event.pointerId)) event.currentTarget.releasePointerCapture(event.pointerId); }} onPointerCancel={(event) => { viewDrag.current = null; if (tool === 'cut') cancelDrag(event); }} onLostPointerCapture={(event) => { viewDrag.current = null; if (tool === 'cut') cancelDrag(event); }} onPointerLeave={() => { if (!drag.current) setCutHover(null); }} onDragStart={(event) => event.preventDefault()}
-        sx={{ position: 'relative', flex: 1, minHeight: 0, overflow: 'hidden', bgcolor: 'action.hover', backgroundImage: 'radial-gradient(#88888825 1px, transparent 1px)', backgroundSize: '18px 18px', display: 'flex', alignItems: 'center', justifyContent: 'center', touchAction: 'none', userSelect: 'none', cursor: tool === 'hand' || spaceHeld ? 'grab' : tool === 'zoom' ? 'zoom-in' : 'default' }}>
+        sx={{ position: 'relative', flex: 1, minHeight: 0, overflow: 'hidden', bgcolor: 'action.hover', backgroundImage: 'radial-gradient(#88888825 1px, transparent 1px)', backgroundSize: '18px 18px', display: boardVisible || pageMissing ? 'none' : 'flex', alignItems: 'center', justifyContent: 'center', touchAction: 'none', userSelect: 'none', cursor: tool === 'hand' || spaceHeld ? 'grab' : tool === 'zoom' ? 'zoom-in' : 'default' }}>
         <Box component="svg" ref={svg} tabIndex={0} viewBox={`0 0 ${page.width} ${page.height}`} role="img" aria-label={c.title} data-testid="comic-canvas"
           onDragStart={(event) => event.preventDefault()} onPointerDown={tool === 'cut' ? undefined : pointerDown} onPointerMove={tool === 'cut' ? undefined : pointerMove} onPointerUp={tool === 'cut' ? undefined : pointerUp} onPointerCancel={tool === 'cut' ? undefined : cancelDrag} onLostPointerCapture={tool === 'cut' ? undefined : cancelDrag}
           sx={{ width: canvasSize.width, height: canvasSize.height, flexShrink: 0, overflow: 'visible', transform: `translate(${view.x}px, ${view.y}px) scale(${zoom})`, transformOrigin: 'center', boxShadow: '0 0 0 1px rgba(0,0,0,0.1)', bgcolor: 'white', touchAction: 'none', userSelect: 'none', cursor: dragCursor || (tool === 'hand' || spaceHeld ? 'grab' : tool === 'zoom' ? 'zoom-in' : ['cut', 'rectangle', 'overlay', 'brush', 'eraser', 'text'].includes(tool) ? 'crosshair' : 'default'), ...(dragCursor ? { '& *': { cursor: `${dragCursor} !important` } } : {}) }}>
@@ -1314,7 +1766,7 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
             },
           }}>
           <ComicButton icon={UploadFile} label={c.upload} shortcut="Ctrl+O" onClick={() => { uploadTarget.current = target; upload.current.click(); }} />
-          <ComicButton icon={ImageOutlined} label={c.gallery} onClick={() => openGallery()} />
+          <ComicButton icon={ImageOutlined} label={c.gallery} onClick={() => { setGalleryLimit(60); setGallery({ target, entries: [], loading: true }); }} />
           <ComicButton icon={CropFree} label={c.cropImage} shortcut="Shift+C" disabled={!selected.image} onClick={() => setCropId(selected.id)} />
           <ComicButton icon={DeleteOutline} label={c.removeImage} disabled={!selected.image} onClick={() => updatePanel(selected.id, { image: null })} />
         </Paper>}
@@ -1330,33 +1782,34 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
         }} onChange={changeLayers} />
       </Box>}
       </Box>
-      <Paper data-testid="comic-canvas-actions" elevation={0} sx={{ alignSelf: 'center', maxWidth: 'calc(100% - 12px)', m: { xs: 0.75, sm: 1.25 }, p: 0.5, display: 'flex',
+      <Paper data-testid="comic-canvas-actions" elevation={0} sx={{ alignSelf: 'center', maxWidth: 'calc(100% - 12px)', m: { xs: 0.75, sm: 1.25 }, p: 0.5, display: boardVisible || pageMissing ? 'none' : 'flex',
         flexWrap: 'wrap', justifyContent: 'center', alignItems: 'center', gap: 0.5, flexShrink: 0, border: 1, borderColor: 'divider', borderRadius: 2,
         '& .MuiButton-root': { minHeight: { xs: 34, md: 32 }, fontSize: 12, lineHeight: 1.25 } }}>
         {mode === 'manual' && <Box sx={{ display: 'inline-flex', alignItems: 'center', gap: 0.5 }}>
-          {generationVerification}
-          <Button size="small" variant="contained" startIcon={<PlayArrow />} disabled={busy || directorBusy || generatingSequence || generationAction?.disabled || !selected}
+          <Button size="small" variant="contained" startIcon={<PlayArrow />} disabled={Boolean(demoProject) || busy || directorBusy || generatingSequence || generationAction?.disabled || !selected}
             onClick={onGenerate}>{generationAction?.text || c.generate}{generationAction?.costLabel ? ` · ${generationAction.costLabel}` : ''}</Button>
         </Box>}
         {mode === 'manual' && onGenerateAll && (generatingSequence
           ? <Button size="small" color="warning" onClick={onStopSequence}>{w('停止后续分镜', 'Stop remaining panels')}</Button>
-          : <Button size="small" disabled={busy || directorBusy || generationAction?.sequenceDisabled ||
+          : <Button size="small" disabled={Boolean(demoProject) || busy || directorBusy || generationAction?.sequenceDisabled ||
             !page.panels.some((panel) => page.layers.some((layer) => layer.id === panel.layerId && layer.visible && !layer.locked))}
             onClick={onGenerateAll}>{w('按顺序生成全部分镜', 'Generate all panels in order')}</Button>)}
         {!directorEnabled && selected && <ComicButton icon={SettingsOutlined} label={c.editTask} onClick={() => onEditTask?.(selectedBounds)} />}
         {selectedElement && <ComicButton icon={SettingsOutlined} label={c.editElement} onClick={() => setElementEditorId(selectedElement.id)} />}
         <Box ref={setCanvasActions} sx={{ display: 'contents' }} />
-        <ComicButton icon={dirty ? SaveOutlined : Check} label={c.savePage} tip={c.savedLocally} shortcut="Ctrl+S" disabled={busy} onClick={() => perform(savePage)} />
+        <ComicButton icon={dirty ? SaveOutlined : Check} label={c.savePage} tip={c.savedLocally} shortcut="Ctrl+S" disabled={Boolean(demoProject) || busy} onClick={() => perform(savePage)} />
       </Paper>
       </Box>
       </Box>
+      </Box>
+      {!isMobile && pageLibrary}
     </Box>
 
     {compactAndroid && <Dialog open={active && toolsOpen} keepMounted onClose={() => setToolsOpen(false)} fullWidth maxWidth="xs" aria-labelledby="comic-tools-title">
       <DialogTitle id="comic-tools-title" sx={{ display: 'flex', alignItems: 'center', py: 1, fontSize: 16 }}><Box sx={{ flex: 1 }}>{language === 'zh' ? '绘图工具' : 'Drawing tools'}</Box><IconButton aria-label={c.close} onClick={() => setToolsOpen(false)}><Close /></IconButton></DialogTitle>
       <DialogContent dividers sx={{ p: 1 }}>{editingTools}</DialogContent>
     </Dialog>}
-    {isMobile ? <Drawer anchor="right" open={active && pagesOpen} onClose={() => setPagesOpen(false)} slotProps={{ paper: { sx: { width: 'min(82vw, 290px)', p: 1, ...(compactAndroid ? { top: 'var(--mobile-top)', bottom: 'var(--mobile-bottom)', height: 'auto' } : {}) } } }}>{pageLibrary}</Drawer> : pageLibrary}
+    {isMobile && <Drawer anchor="right" open={active && pagesOpen} onClose={() => setPagesOpen(false)} slotProps={{ paper: { sx: { width: 'min(82vw, 290px)', ...(compactAndroid ? { top: 'var(--mobile-top)', bottom: 'var(--mobile-bottom)', height: 'auto' } : {}) } } }}>{pageLibrary}</Drawer>}
 
     <Menu open={Boolean(contextMenu)} onClose={() => setContextMenu(null)} onClick={() => setContextMenu(null)} anchorReference="anchorPosition" anchorPosition={contextMenu ? { top: contextMenu.mouseY, left: contextMenu.mouseX } : undefined}>
       <MenuItem onClick={() => setView({ zoom: 1, x: 0, y: 0 })}>{c.resetView}<Typography component="span" sx={{ ml: 3, color: 'text.secondary', fontSize: 11 }}>Ctrl+0</Typography></MenuItem>
@@ -1384,7 +1837,7 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
           const bounds = sectionBounds({ ...pageRef.current, width, height });
           // 默认尺寸只记录一页的短边和长边，打开旧页或切换双页时不会覆盖或翻倍。
           const defaults = { width: Math.min(bounds.width, bounds.height), height: Math.max(bounds.width, bounds.height) };
-          await saveComicCanvasDefaults(defaults);
+          if (!demoProject) await saveComicCanvasDefaults(defaults);
           setCanvasDefaults(defaults);
           const current = pageRef.current;
           if (width !== current.width || height !== current.height) replacePage(resizeComicPage(current, width, height));
@@ -1410,7 +1863,7 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
       <DialogTitle id="comic-balloon-title" sx={{ py: 1.5, fontSize: 16 }}>{c.dialogue}</DialogTitle>
       <DialogContent dividers sx={{ p: 1.5 }}>
         <Box sx={{ display: 'flex', gap: 0.7, mb: 1.2 }}>
-          <ComicButton icon={UploadFile} label={c.uploadBalloon} onClick={() => { elementUploadKind.current = 'bubble'; elementUpload.current.click(); }} />
+          <ComicButton icon={UploadFile} label={c.uploadBalloon} disabled={Boolean(demoProject)} onClick={() => { elementUploadKind.current = 'bubble'; elementUpload.current.click(); }} />
           <ComicButton icon={TextFields} label={c.text} tip={c.textTip} shortcut="T" onClick={() => { changeTool('text'); setBalloonPicker(false); }} />
         </Box>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(3,minmax(0,1fr))', sm: 'repeat(4,minmax(0,1fr))' }, gap: 1 }}>
@@ -1438,44 +1891,56 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
       <Tabs value={templateTab} onChange={(_, value) => setTemplateTab(value)} sx={{ px: 2, minHeight: 36, '& .MuiTab-root': { minHeight: 36, py: 0.5, fontSize: 12 } }}><Tab label={`${c.presets} ${COMIC_TEMPLATES.length}`} /><Tab label={c.custom} /></Tabs>
       <DialogContent dividers sx={{ p: 2, maxHeight: '65vh' }}>
         <Box sx={{ display: 'grid', gridTemplateColumns: { xs: 'repeat(3,minmax(0,1fr))', sm: 'repeat(5,minmax(0,1fr))', md: 'repeat(7,minmax(0,1fr))' }, gap: 1 }}>
-          {(templateTab ? templates : COMIC_TEMPLATES).map((template) => <Box key={template.id} sx={{ position: 'relative' }}>
+          {(templateTab ? templates.filter((item) => !item.projectId || item.projectId === activeProjectId) : COMIC_TEMPLATES).map((template) => <Box key={template.id} sx={{ position: 'relative' }}>
             <ButtonBase aria-label={template.name[language]} onClick={() => applyPreset(template)} sx={{ display: 'block', width: '100%', border: 1, borderColor: 'divider', borderRadius: 1, p: 0.65, '&:hover': { borderColor: 'primary.main', bgcolor: 'action.hover' } }}>
               <Box component="svg" viewBox="-0.06 -0.06 1.12 1.12" preserveAspectRatio="none" sx={{ bgcolor: 'white', height: 108, width: '100%', display: 'block' }}>
                 {template.panels.map((panel, index) => <polygon key={index} points={polygonPoints(panel.points)} fill="none" stroke={panel.type === 'overlay' ? '#bd7110' : '#202027'} strokeWidth={0.018} strokeDasharray={panel.borderWidth === 0 ? '0.04 0.03' : undefined} />)}
               </Box><Typography variant="caption" noWrap component="div" sx={{ mt: 0.5, fontSize: 11 }}>{template.name[language]}</Typography>
             </ButtonBase>
-            {templateTab === 1 && <IconButton size="small" aria-label={c.templateDelete} sx={{ position: 'absolute', top: 0, right: 0, bgcolor: 'background.paper' }} onClick={() => perform(async () => { await deleteComicTemplate(template.id); setTemplates(templates.filter((item) => item.id !== template.id)); })}><DeleteOutline sx={{ fontSize: 15 }} /></IconButton>}
+            {templateTab === 1 && <IconButton size="small" disabled={Boolean(demoProject)} aria-label={c.templateDelete} sx={{ position: 'absolute', top: 0, right: 0, bgcolor: 'background.paper' }} onClick={() => perform(async () => { await deleteComicTemplate(template.id); setTemplates(templates.filter((item) => item.id !== template.id)); })}><DeleteOutline sx={{ fontSize: 15 }} /></IconButton>}
           </Box>)}
         </Box>
       </DialogContent><DialogActions sx={{ py: 0.6 }}><ComicButton icon={Close} label={c.close} onClick={() => setTemplatePicker(false)} /></DialogActions>
     </Dialog>
     {cropPanel?.image && <ComicCropDialog key={cropPanel.id} panel={cropPanel} onClose={() => setCropId(null)} onApply={(image) => { updatePanel(cropPanel.id, { image }); setCropId(null); }} />}
     <Dialog open={Boolean(gallery)} onClose={() => setGallery(null)} maxWidth="md" fullWidth>
-      <DialogTitle>{c.gallery}</DialogTitle><Tabs value={galleryTab} onChange={(_, value) => setGalleryTab(value)} sx={{ px: 3 }}><Tab label={c.recent} /><Tab label={c.personal} /></Tabs>
+      <DialogTitle>{c.gallery}</DialogTitle><Tabs value={galleryTab} onChange={(_, value) => setGalleryTab(value)} sx={{ px: 3 }}><Tab label={c.recent} /><Tab label={activeProjectId ? w('项目画廊', 'Project gallery') : c.personal} /></Tabs>
       <DialogContent dividers>
-        {galleryTab === 1 && gallery?.failed && <Alert severity="error">{c.galleryError}</Alert>}
-        {galleryTab === 1 && gallery?.loading && !gallery.entries.length ? <Typography>{c.loading}</Typography> : <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(130px,1fr))', gap: 1 }}>
-          {(galleryTab ? gallery?.entries || [] : generatedItems.filter((item) => item.type !== 'video')).map((item, index) => <ButtonBase key={item.id} disabled={busy} aria-label={`${c.panel} ${index + 1}`} onClick={() => perform(async () => { const blob = galleryTab ? await fetchUrlAsBlob((await comicClient.getGalleryEntry(item.id)).url) : await fetchUrlAsBlob(item.src); await addImage(blob, gallery.target); setGallery(null); }, c.imageError)} sx={{ display: 'block', overflow: 'hidden', borderRadius: 1 }}>
-            <Box component="img" src={galleryTab ? item.thumbnail_url : item.src} alt={item.title || item.prompt || ''} loading="lazy" sx={{ width: '100%', height: 140, objectFit: 'cover' }} />
+        {galleryTab === 1 && gallery?.failed && <Alert severity="error">{c.storageError}</Alert>}
+        {galleryTab === 1 && gallery?.loading ? <Typography>{c.loading}</Typography> : <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(130px,1fr))', gap: 1 }}>
+          {(galleryTab ? gallery?.entries || [] : generatedItems.filter((item) => item.type !== 'video' && (item.comicProjectId || null) === activeProjectId)).map((item, index) => <ButtonBase key={item.id} disabled={busy} aria-label={`${c.panel} ${index + 1}`} onClick={() => perform(async () => { const blob = galleryTab ? await fetchUrlAsBlob((await comicClient.getGalleryEntry(item.id)).url) : await fetchUrlAsBlob(item.src); await addImage(blob, gallery.target); setGallery(null); }, c.imageError)} sx={{ display: 'block', overflow: 'hidden', borderRadius: 1 }}>
+            <Box component="img" loading="lazy" src={galleryTab ? item.thumbnail_url : item.src} alt={item.prompt || ''} sx={{ width: '100%', height: 140, objectFit: 'cover' }} />
           </ButtonBase>)}
         </Box>}
-        {galleryTab === 1 && (gallery?.hasMore || gallery?.failed) && <Button disabled={gallery.loading} onClick={() => openGallery(true)}>{gallery.loading ? c.loading : c.loadMore}</Button>}
+        {galleryTab === 1 && gallery?.hasMore && <Button disabled={gallery.loading} onClick={() => setGalleryLimit((limit) => limit + 60)}>{c.loadMore}</Button>}
       </DialogContent><DialogActions><ComicButton icon={Close} label={c.close} onClick={() => setGallery(null)} /></DialogActions>
+    </Dialog>
+    <Dialog open={Boolean(renaming)} onClose={() => { if (!busy) setRenaming(null); }} fullWidth maxWidth="xs" aria-labelledby="comic-page-rename-title">
+      <Box component="form" onSubmit={(event) => { event.preventDefault(); if (!busy && renaming?.title.trim()) void perform(renamePage); }}>
+        <DialogTitle id="comic-page-rename-title">{renameLabel}</DialogTitle>
+        <DialogContent sx={{ pt: '8px !important' }}>
+          <TextField autoFocus fullWidth size="small" label={c.pageTitle} value={renaming?.title || ''} disabled={busy}
+            onFocus={(event) => event.target.select()} onChange={(event) => setRenaming({ ...renaming, title: event.target.value })} />
+        </DialogContent>
+        <DialogActions>
+          <Button disabled={busy} onClick={() => setRenaming(null)}>{c.cancel}</Button>
+          <Button type="submit" variant="contained" disabled={!renaming?.title.trim() || busy}>{c.save}</Button>
+        </DialogActions>
+      </Box>
     </Dialog>
     <Dialog open={templateDialog} onClose={() => setTemplateDialog(false)} maxWidth="xs" fullWidth>
       <DialogTitle>{c.saveTemplate}</DialogTitle><DialogContent><TextField autoFocus fullWidth label={c.templateName} value={templateName} onChange={(event) => setTemplateName(event.target.value)} sx={{ mt: 1 }} /></DialogContent>
       <DialogActions><ComicButton icon={Close} label={c.cancel} onClick={() => setTemplateDialog(false)} /><ComicButton icon={SaveOutlined} label={c.save} disabled={!templateName.trim() || busy} onClick={() => perform(async () => { const template = await saveComicTemplate(createComicTemplate(page, section, templateName.trim())); setTemplates([...templates, template]); setTemplateTab(1); setTemplateDialog(false); setNotice({ severity: 'success', text: c.templateSaved }); })} /></DialogActions>
     </Dialog>
     <Dialog open={Boolean(confirmation)} onClose={() => setConfirmation(null)} maxWidth="xs" fullWidth>
-      <DialogTitle>{confirmation?.kind === 'navigate' ? c.discardTitle : confirmation?.kind === 'delete' ? c.deleteTitle : c.replaceTitle}</DialogTitle>
-      <DialogContent>{confirmation?.kind === 'navigate' ? c.discardBody : confirmation?.kind === 'delete' ? c.deleteBody : c.replaceBody}</DialogContent>
+      <DialogTitle>{confirmation?.title || (confirmation?.kind === 'delete' ? c.deleteTitle : c.replaceTitle)}</DialogTitle>
+      <DialogContent>{confirmation?.body || (confirmation?.kind === 'delete' ? c.deleteBody : c.replaceBody)}</DialogContent>
       <DialogActions sx={{ flexWrap: 'wrap' }}><ComicButton icon={Close} label={c.cancel} onClick={() => setConfirmation(null)} />
-        <ComicButton icon={confirmation?.kind === 'delete' ? DeleteOutline : Check} label={confirmation?.kind === 'navigate' ? c.discard : c.confirm} color={confirmation?.kind === 'delete' ? 'error' : 'primary'} disabled={busy} onClick={() => { const action = confirmation.action; setConfirmation(null); perform(action); }} />
-        {confirmation?.kind === 'navigate' && <ComicButton icon={SaveOutlined} label={c.saveContinue} variant="contained" disabled={busy} onClick={() => { const action = confirmation.action; perform(async () => { if (await savePage()) { setConfirmation(null); action(); } }); }} />}
+        <ComicButton icon={confirmation?.kind === 'delete' ? DeleteOutline : Check} label={c.confirm} color={confirmation?.kind === 'delete' ? 'error' : 'primary'} disabled={busy} onClick={() => { const action = confirmation.action; setConfirmation(null); perform(action); }} />
       </DialogActions>
     </Dialog>
     <Snackbar open={Boolean(notice) && active} autoHideDuration={4500} onClose={() => setNotice(null)}><Alert severity={notice?.severity || 'info'} onClose={() => setNotice(null)}>{notice?.text}</Alert></Snackbar>
-  </Box>;
+  </Box></LocalComicTranslations.Provider>;
 });
 
 export default ComicWorkspace;

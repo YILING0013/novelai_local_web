@@ -98,7 +98,7 @@
   "plugins": {
     "updater": {
       "endpoints": [
-        "https://github.com/YILING0013/novelai_local_web/releases/latest/download/latest.json"
+        "https://github.com/Larissafro/novelai_local_web/releases/latest/download/latest.json"
       ],
       "windows": {
         "installMode": "passive"

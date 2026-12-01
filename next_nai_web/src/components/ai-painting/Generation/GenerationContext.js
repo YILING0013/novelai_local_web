@@ -44,7 +44,7 @@ export const GenerationProvider = ({ children, demoImages = null, owner, directo
       const restored = items.filter(item => !removed.current.has(item.id));
       setGeneratedItems(previous => [...restored.filter(row => !previous.some(item => item.id === row.id)), ...previous]);
       const selection = sessionStorage.getItem('nai-local-selected-image');
-      setCurrentItem(previous => previous || restored.find(item => item.id === selection) || restored.at(-1) || null);
+      setCurrentItem(previous => previous || restored.find(item => !item.comicProjectId && item.id === selection) || restored.findLast(item => !item.comicProjectId) || null);
     }).catch(() => { if (active) setHistoryError(true); });
     return () => { active = false; };
   }, [owner, directory]);
@@ -70,8 +70,10 @@ export const GenerationProvider = ({ children, demoImages = null, owner, directo
       id: item.id || `image-${Date.now()}-${Math.random()}`,
     };
     setGeneratedItems((previous) => [...previous, normalizedItem]);
-    setSelectedByGeneration(normalizedItem.isGenerationResult === true);
-    setCurrentItem(normalizedItem);
+    if (!normalizedItem.comicProjectId) {
+      setSelectedByGeneration(normalizedItem.isGenerationResult === true);
+      setCurrentItem(normalizedItem);
+    }
     persist(normalizedItem);
     return normalizedItem;
   }, [persist]);
@@ -86,10 +88,15 @@ export const GenerationProvider = ({ children, demoImages = null, owner, directo
     ));
   }, []);
 
-  const generate = useCallback(async (params) => {
+  const generate = useCallback(async (params, { comicProjectId, acceptedTask, onImageReady } = {}) => {
+    // 直连官方的生成没有可查询的服务单号，导入旧回执也不能据此再次提交。
+    if (acceptedTask?.jobId) throw new Error('本地版无法领取服务版任务 / A service job cannot be resumed locally');
     resetGeneration();
-    const imageResult = await startGeneration(params);
-    return imageResult ? appendGeneratedItem({ ...imageResult, type: 'image', isGenerationResult: true }) : null;
+    const imageResult = await startGeneration(comicProjectId ? { ...params, comicProjectId } : params);
+    if (!imageResult) return null;
+    const item = appendGeneratedItem({ ...imageResult, comicProjectId, type: 'image', isGenerationResult: true });
+    if (onImageReady) await onImageReady(item);
+    return item;
   }, [appendGeneratedItem, resetGeneration, startGeneration]);
 
   const generatePreview = useCallback(async (params) => {
@@ -128,7 +135,7 @@ export const GenerationProvider = ({ children, demoImages = null, owner, directo
     setGeneratedItems((previous) => {
       const remaining = previous.filter((item) => item.id !== itemId);
       revokeGeneratedItemUrls(itemToDelete);
-      if (currentItem?.id === itemId) { setSelectedByGeneration(false); setCurrentItem(remaining.at(-1) || null); }
+      if (currentItem?.id === itemId) { setSelectedByGeneration(false); setCurrentItem(remaining.findLast(item => !item.comicProjectId) || null); }
       return remaining;
     });
   }, [currentItem, persist]);
@@ -136,7 +143,8 @@ export const GenerationProvider = ({ children, demoImages = null, owner, directo
   const contextValue = {
     isGenerating,
     generationStatus,
-    generatedItems,
+    generatedItems: generatedItems.filter(item => !item.comicProjectId),
+    allGeneratedItems: generatedItems,
     currentItem, selectedByGeneration,
     batchStatus,
     generate,

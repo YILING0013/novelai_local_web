@@ -62,7 +62,7 @@ fn allowed_asset(url: &url::Url) -> bool {
         && url.port().is_none()
         && url
             .path()
-            .starts_with("/YILING0013/novelai_local_web/releases/download/")
+            .starts_with("/Larissafro/novelai_local_web/releases/download/")
 }
 
 /// 读取共享更新状态；只返回版本、说明和进度，不返回安装包或私钥。
@@ -294,11 +294,11 @@ mod tests {
     #[test]
     fn update_source_only_accepts_this_public_repository() {
         assert!(allowed_asset(
-            &"https://github.com/YILING0013/novelai_local_web/releases/download/v2.0.0/setup.exe"
+            &"https://github.com/Larissafro/novelai_local_web/releases/download/v2.0.0/setup.exe"
                 .parse()
                 .unwrap()
         ));
-        for url in ["http://github.com/YILING0013/novelai_local_web/releases/download/v2/setup.exe", "https://github.com/other/repo/releases/download/v2/setup.exe", "https://user@github.com/YILING0013/novelai_local_web/releases/download/v2/setup.exe", "https://github.com.evil.test/YILING0013/novelai_local_web/releases/download/v2/setup.exe"] {
+        for url in ["http://github.com/Larissafro/novelai_local_web/releases/download/v2/setup.exe", "https://github.com/other/repo/releases/download/v2/setup.exe", "https://user@github.com/Larissafro/novelai_local_web/releases/download/v2/setup.exe", "https://github.com.evil.test/Larissafro/novelai_local_web/releases/download/v2/setup.exe"] {
             assert!(!allowed_asset(&url.parse().unwrap()));
         }
     }

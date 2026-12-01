@@ -356,6 +356,48 @@ pub async fn route(
         }
         return Ok(json!({"success":true}));
     }
+    if op == "complete" && method == "POST" {
+        let stage = s(b, "modelField");
+        if !matches!(stage, "storyModel" | "extractModel" | "formatModel")
+            || !b["schema"].is_object()
+        {
+            return Err(Fault::bad("Invalid comic planning step."));
+        }
+        let opus = sess.snapshot["subscription"]["active"] == true
+            && sess.snapshot["subscription"]["tier"].as_i64().unwrap_or(0) >= 3;
+        let default = if st["provider"] != "novelai" {
+            ""
+        } else if stage == "storyModel" && opus {
+            "xialong-v1"
+        } else {
+            "glm-4-6"
+        };
+        let model = pick(stage, default);
+        if model.is_empty()
+            || st["provider"] == "novelai"
+                && (!matches!(model.as_str(), "xialong-v1" | "glm-4-6")
+                    || model == "xialong-v1" && !opus)
+        {
+            return Err(Fault::bad("The planning model is unavailable."));
+        }
+        let system = format!(
+            "{}\nJSON Schema: {}",
+            field(b, "system", 200000)?,
+            b["schema"]
+        );
+        let reply = complete(
+            c,
+            owner,
+            sess,
+            p,
+            &model,
+            &system,
+            &b["input"],
+            Some(&b["schema"]),
+        )
+        .await?;
+        return Ok(json!({"result":decode(&reply)?}));
+    }
     if op != "plan" || method != "POST" {
         return Err(Fault::missing());
     }

@@ -1699,6 +1699,40 @@ def create_app(
             raise ApiError("The model responded but did not return the requested JSON object.", 502, "LLM_INVALID_JSON")
         return jsonify({"success": True})
 
+    @app.post("/api/comic/complete")
+    @session_required(csrf=True)
+    def complete_comic_stage() -> Response:
+        """用当前账号已选的模型执行漫画项目的一个编排步骤，返回可编辑的 JSON 结果。"""
+        _ensure_no_account_recovery()
+        body = _request_json()
+        stage = body.get("modelField")
+        if stage not in ("storyModel", "extractModel", "formatModel") or not isinstance(body.get("system"), str) or not isinstance(body.get("schema"), dict):
+            raise ApiError("Invalid comic planning step.")
+        provider = select_llm_provider(app.extensions["local_store"].read("comic-llm"), body.get("providerId"))
+        settings = provider["settings"]
+        model = settings[stage] or settings["model"]
+        system = body["system"] + "\nJSON Schema: " + json.dumps(body["schema"], ensure_ascii=False)
+        messages = [{"role": "system", "content": system}, {"role": "user", "content": json.dumps(body.get("input"), ensure_ascii=False)}]
+        if settings["provider"] == "novelai":
+            subscription = g.local_session["account_snapshot"]["subscription"]
+            opus = subscription["active"] and subscription["tier"] >= 3
+            model = model or ("xialong-v1" if stage == "storyModel" and opus else "glm-4-6")
+            if model not in ("glm-4-6", "xialong-v1") or (model == "xialong-v1" and not opus):
+                raise ApiError("The story model is unavailable for this subscription.")
+            text = app.extensions["novelai_client"].chat_completion(g.local_session["token"], {
+                "model": model, "messages": messages, "stream": True, "enable_thinking": False, "max_tokens": 4096,
+            }, _request_correlation_id())
+        else:
+            identity = llm_key_identity(provider)
+            key = app.extensions["comic_llm_keys"].get(*identity) or g.local_session.get("llm_credentials", {}).get(identity, "")
+            text = complete_custom_llm(settings, key, {"model": model, "messages": messages}, body["schema"])
+        fenced = re.fullmatch(r"\s*```(?:json)?\s*\n(.*?)\n```\s*", text, flags=re.DOTALL | re.IGNORECASE)
+        try:
+            result = json.loads(fenced[1] if fenced else text)
+        except ValueError as exc:
+            raise ApiError("The model did not return complete JSON.", 502, "COMIC_PLAN_INVALID_JSON") from exc
+        return jsonify({"result": result})
+
     @app.post("/api/comic/plan")
     @session_required(csrf=True)
     def create_comic_plan() -> Response:
@@ -1732,6 +1766,7 @@ def create_app(
 
         _ensure_no_account_recovery()
         source_payload = copy.deepcopy(_request_json())
+        comic_project_id = source_payload.pop("comicProjectId", None)
         version_context = app.extensions["image_library"].versions.validate_context(source_payload.pop("version_context", None))
         version_editor = source_payload.pop("version_editor", None)
         if not version_context:
@@ -1796,6 +1831,8 @@ def create_app(
             "strength", "noise", "upscaled_enhance",
         }}
         saved_parameters.update(prompt=source_payload.get("positivePrompt", source_payload.get("prompt", "")), model=model_name)
+        if comic_project_id:
+            saved_parameters["comicProjectId"] = comic_project_id
         if internal_payload.get("image_tool"):
             saved_parameters["image_tool"] = internal_payload["image_tool"]
         _save_generated_images(images, saved_parameters, version_parameters=source_payload,
@@ -2302,7 +2339,7 @@ def create_app(
         library = app.extensions["image_library"]
         # 首屏和刷新发现磁盘新增图片，继续翻页只查索引，避免反复遍历大图库。
         scan = library.scan(source) if offset == 0 else {}
-        result = search_images(library, source=source, offset=offset, limit=limit,
+        result = search_images(library, source=source, offset=offset, limit=limit, project_id=request.args.get("project_id", ""),
                                group_id=request.args.get("group") or None, query=request.args.get("q", ""),
                                trashed=request.args.get("trash") == "true", model=request.args.get("model", ""),
                                orientation=request.args.get("orientation", ""), tags=request.args.get("tags", ""),

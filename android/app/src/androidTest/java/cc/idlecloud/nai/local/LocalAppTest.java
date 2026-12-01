@@ -41,7 +41,7 @@ public class LocalAppTest {
                     "browser_download_url":"https://example.invalid/NovelAI-Local-Android-0.12.0.apk"}]},
                   {"tag_name":"android-v0.11.0","assets":[{"name":"NovelAI-Local-Android-0.11.0.apk","state":"uploaded",
                     "size":123,"digest":"sha256:aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa",
-                    "browser_download_url":"https://github.com/YILING0013/novelai_local_web/releases/download/android-v0.11.0/NovelAI-Local-Android-0.11.0.apk"}]}
+                    "browser_download_url":"https://github.com/Larissafro/novelai_local_web/releases/download/android-v0.11.0/NovelAI-Local-Android-0.11.0.apk"}]}
                 ]
                 """);
         UpdatePlugin.Release latest = UpdatePlugin.selectRelease(releases, "0.9.0");

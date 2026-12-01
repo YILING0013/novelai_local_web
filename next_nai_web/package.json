@@ -13,6 +13,7 @@
     "build:bundle": "npm run build && npm run build:desktop && node desktop/verify-assets.mjs",
     "prepare:runtime": "node prepare-inference-runtime.mjs",
     "desktop:build": "cd .. && tauri build --bundles nsis",
+    "build:comic-skills": "node scripts/build-comic-skills.mjs",
     "build:prompt-catalog": "node scripts/build-prompt-catalog.mjs"
   },
   "dependencies": {

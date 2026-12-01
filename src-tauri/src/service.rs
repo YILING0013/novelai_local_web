@@ -329,7 +329,7 @@ impl Core {
                 && (path.starts_with("/api/session/")
                     || path.starts_with("/api/images/")
                     || path.starts_with("/api/account/")
-                    || path == "/api/comic/plan")
+                    || matches!(path, "/api/comic/plan" | "/api/comic/complete"))
             {
                 return Err(Fault(
                     409,

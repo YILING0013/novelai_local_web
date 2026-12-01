@@ -1,5 +1,5 @@
 import { createClientId } from '../../../utils/browserCapabilities.mjs';
-import { COMIC_LAYOUTS, comicContentBounds, panelBounds, sectionBounds } from './comicDocument.mjs';
+import { COMIC_LAYOUTS, clipToBounds, comicContentBounds, panelBounds, sectionBounds } from './comicDocument.mjs';
 import { comicElementMatrix } from './comicElements.mjs';
 import { ensureComicLayers } from './comicLayers.mjs';
 import { buildNovelAIV5CharacterControl, NOVELAI_V5_DEFAULT_PARAMS, NOVELAI_V5_MEDIUM_DEFAULT_PARAMS, NOVELAI_V5_MEDIUM_MODEL_ID } from '../utils/novelAIV5Params.mjs';
@@ -38,13 +38,18 @@ export function clampPointToComicFrame(points, point) {
  */
 export function comicAIControlPosition(page, section, instance) {
   const bounds = comicContentBounds(page, section.id);
-  const frames = page.panels.filter((panel) => panel.section === section.id && panel.type !== 'overlay' && panel.comicAIRole !== 'original');
+  // 续画时上一格的整张成图可能在画框列表中，只用真实版式框约束下一格人物。
+  const frames = page.panels.filter((panel) => panel.section === section.id && panel.type !== 'overlay'
+    && (!panel.comicAIRole || (panel.comicAIRole === 'image' && !page.aiWorkflow?.projectArtwork)));
   const plannedPanel = section.panels.find((panel) => panel.id === instance.panelId);
   const frame = frames.find((panel) => panel.id === instance.panelId)
     || (frames.length === 1 ? frames[0] : frames[(plannedPanel?.number || 1) - 1]);
   let point = { x: bounds.x + Math.min(1, Math.max(0, instance.center.x)) * bounds.width,
     y: bounds.y + Math.min(1, Math.max(0, instance.center.y)) * bounds.height };
-  if (frame) point = clampPointToComicFrame(frame.points, point);
+  if (plannedPanel?.points?.length >= 3 && !frames.some((panel) => panel.id === instance.panelId)) {
+    const polygon = plannedPanel.points.map((p) => ({ x: bounds.x + p.x * bounds.width, y: bounds.y + p.y * bounds.height }));
+    point = clampPointToComicFrame(polygon, point);
+  } else if (frame) point = clampPointToComicFrame(frame.points, point);
   return { frame, point, center: { x: (point.x - bounds.x) / bounds.width, y: (point.y - bounds.y) / bounds.height } };
 }
 
@@ -98,18 +103,19 @@ function cleanComicAIVisualPrompts(section) {
  * 将现有漫画页整理为故事编排输入，多格只提供参考位置，不作为生成后的裁切模板。
  * @param {object} page 当前漫画页。
  * @param {'ltr'|'rtl'} readingDirection 同一行分镜的阅读方向，默认从左到右。
+ * @param {object} options respectSingleFrame 表示用户明确要求沿用已有单格。
  * @returns {Array<object>} 每区固定请求尺寸及归一化参考分镜；单框页允许模型自由编排。
  */
-export function buildComicAISections(page, readingDirection = 'ltr') {
+export function buildComicAISections(page, readingDirection = 'ltr', { respectSingleFrame = false } = {}) {
   const ready = ensureComicLayers(page);
   const visibleLayers = new Set(ready.layers.filter((layer) => layer.visible).map((layer) => layer.id));
   return Array.from({ length: COMIC_LAYOUTS[page.layout].sections }, (_, id) => {
     const bounds = comicContentBounds(page, id);
     const panels = ready.panels.filter((panel) => panel.type !== 'overlay' && !panel.comicAIRole && panel.section === id && visibleLayers.has(panel.layerId))
-      .map((panel) => {
-        const box = panelBounds(panel);
-        const x = Math.max(box.x, bounds.x), y = Math.max(box.y, bounds.y);
-        return { panel, bounds: { x, y, width: Math.min(box.x + box.width, bounds.x + bounds.width) - x, height: Math.min(box.y + box.height, bounds.y + bounds.height) - y } };
+      .flatMap((panel) => {
+        const points = clipToBounds(panel.points, bounds);
+        if (points.length < 3) return [];
+        return [{ panel, points, bounds: panelBounds(points) }];
       }).filter(({ bounds: box }) => box.width > 0 && box.height > 0);
     // 同一水平带内按阅读方向排序，避免有意错开一点高度的画框被误排到下一行。
     panels.sort((left, right) => {
@@ -120,10 +126,11 @@ export function buildComicAISections(page, readingDirection = 'ltr') {
     const portrait = page.layout === 'portrait' || (page.layout === 'spreadPortrait' && page.layoutVersion !== 2);
     return {
       id, width: portrait ? 832 : 1216, height: portrait ? 1216 : 832,
-      referencePanels: panels.length > 1 ? panels.map(({ panel, bounds: box }, index) => ({
+      referencePanels: panels.length > 1 || respectSingleFrame ? panels.map(({ panel, points, bounds: box }, index) => ({
         id: panel.id, number: index + 1,
         center: { x: (box.x + box.width / 2 - bounds.x) / bounds.width, y: (box.y + box.height / 2 - bounds.y) / bounds.height },
         width: box.width / bounds.width, height: box.height / bounds.height,
+        points: points.map(({x,y}) => ({ x: Math.min(1,Math.max(0,(x - bounds.x) / bounds.width)), y: Math.min(1,Math.max(0,(y - bounds.y) / bounds.height)) })),
       })) : [],
     };
   });
@@ -155,6 +162,8 @@ export function validateComicAIPlan(plan, { model = 'nai-diffusion-5-full', forG
     if (section.panels.some((panel) => !Number.isInteger(panel.number) || typeof panel.summary !== 'string')) throw new Error('Invalid comic AI panel.');
     if (section.panels.some((panel) => panel.bounds !== undefined && (!['x', 'y', 'width', 'height'].every((key) => coordinate(panel.bounds?.[key]))
       || panel.bounds.width <= 0 || panel.bounds.height <= 0))) throw new Error('Invalid comic AI panel bounds.');
+    if (section.panels.some((panel) => panel.points !== undefined && (!Array.isArray(panel.points) || panel.points.length < 3
+      || panel.points.some((point) => !coordinate(point?.x) || !coordinate(point?.y))))) throw new Error('Invalid comic frame outline.');
     if (section.instances.some((instance) => typeof instance.panelId !== 'string' || (instance.characterId !== null && typeof instance.characterId !== 'string')
       || typeof instance.prompt !== 'string' || typeof instance.negativePrompt !== 'string' || !coordinate(instance.center?.x) || !coordinate(instance.center?.y))) throw new Error('Invalid comic AI instance.');
     if (section.dialogues.some((dialogue) => typeof dialogue.panelId !== 'string' || (dialogue.speakerId !== null && typeof dialogue.speakerId !== 'string')
@@ -173,7 +182,7 @@ export function validateComicAIPlan(plan, { model = 'nai-diffusion-5-full', forG
  * @param {object} options characters 为人物固定外观；另含模型、质量提示后缀与种子，质量词放在 Text 清单之前。
  * @returns {object} 带精确角色坐标的普通生成参数，一次只请求一张图。
  */
-export function buildComicAIParams(section, { characters = [], model = 'nai-diffusion-5-full', qualitySuffix = 'best quality, amazing quality, very aesthetic, highres', seed = '', drawDialogues = true } = {}) {
+export function buildComicAIParams(section, { characters = [], model = 'nai-diffusion-5-full', qualitySuffix = 'best quality, amazing quality, very aesthetic, highres', seed = '', drawDialogues = true, singleFrame = false } = {}) {
   section = cleanComicAIVisualPrompts(section);
   const dialogues = drawDialogues ? [...section.dialogues].sort((left, right) => left.order - right.order) : [];
   const text = drawDialogues ? comicTextContent(section, model) : '';
@@ -186,7 +195,7 @@ export function buildComicAIParams(section, { characters = [], model = 'nai-diff
     return [panel.id, location];
   }));
   // 空镜没有人物实例，仍需把每格可绘制的镜头描述传给生图模型。
-  const panelShots = section.panels.filter((panel) => panel.summary).map((panel) => `${panelLocations.get(panel.id)}: ${panel.summary}`);
+  const panelShots = singleFrame ? [] : section.panels.filter((panel) => panel.summary).map((panel) => `${panelLocations.get(panel.id)}: ${panel.summary}`);
   const speakers = new Map(dialogues.filter((dialogue) => dialogue.type === 'speech' && dialogue.speakerId !== null).map((dialogue) => [dialogue.id,
     section.instances.find((instance) => instance.panelId === dialogue.panelId && instance.characterId === dialogue.speakerId)?.id]));
   const characterTabs = section.instances.map((instance) => {
@@ -210,7 +219,8 @@ export function buildComicAIParams(section, { characters = [], model = 'nai-diff
     // 画外音、旁白和拟声词属于画面提示，不借用入镜人物的角色槽。
     const container = dialogue.type === 'narration' ? `${shape} narrator box` : dialogue.type === 'sfx' ? 'sound effect'
       : `off-screen voice, ${shape} speech bubble coming from outside the panel frame`;
-    return `${panelLocations.get(dialogue.panelId)}: ${container}, ${vertical ? 'vertical text' : 'horizontal text'}, ${JSON.stringify(dialogue.text)}`;
+    const location = singleFrame ? '' : `${panelLocations.get(dialogue.panelId)}: `;
+    return `${location}${container}, ${vertical ? 'vertical text' : 'horizontal text'}, ${JSON.stringify(dialogue.text)}`;
   });
   const global = [section.globalPrompt, qualitySuffix.trim(), ...panelShots, ...unboundText].filter(Boolean).join(', ');
   return {
@@ -232,22 +242,34 @@ export function buildComicAIParams(section, { characters = [], model = 'nai-diff
  * @returns {{x:number,y:number,width:number,height:number,scale:number}} 页面坐标中的图片放置参数，width/height 保留原图尺寸。
  */
 export function comicAIImagePlacement(page, sectionId, image) {
-  const bounds = comicContentBounds(page, sectionId);
+  const effect = page.aiWorkflow?.plan?.sections.find((section) => section.id === sectionId)?.frameEffect;
+  const edge = effect?.kind === 'bleed' ? effect.edge : null;
+  const bounds = edge ? sectionBounds(page, sectionId) : comicContentBounds(page, sectionId);
   const scale = Math.min(bounds.width / image.width, bounds.height / image.height);
-  return { x: bounds.x + (bounds.width - image.width * scale) / 2, y: bounds.y + (bounds.height - image.height * scale) / 2, width: image.width, height: image.height, scale };
+  const dx = bounds.width - image.width * scale, dy = bounds.height - image.height * scale;
+  // 自定义画布与原图比例不同时，出血一侧必须贴到纸边，另一侧保留完整图像。
+  return { x: bounds.x + dx * (edge === 'left' ? 0 : edge === 'right' ? 1 : 0.5),
+    y: bounds.y + dy * (edge === 'top' ? 0 : edge === 'bottom' ? 1 : 0.5), width: image.width, height: image.height, scale };
 }
 
 /**
  * 记录会影响指定分区结果的编辑内容，忽略工作流状态与保存时间。
  * @param {object} page 当前漫画页。
  * @param {number} sectionId 需要检测修改的分区编号。
+ * @param {object} options portable 表示项目副本，页编号变化不算修改画作。
  * @returns {string} 可与任务发起时比较的稳定内容快照。
  */
-export function comicAISectionFingerprint(page, sectionId) {
+export function comicAISectionFingerprint(page, sectionId, { portable = false } = {}) {
   const ready = ensureComicLayers(page);
   const bounds = sectionBounds(page, sectionId);
   const overlaps = (box) => box.x < bounds.x + bounds.width && box.x + box.width > bounds.x && box.y < bounds.y + bounds.height && box.y + box.height > bounds.y;
-  const panels = ready.panels.filter((panel) => panel.section === sectionId || (panel.type === 'overlay' && overlaps(panelBounds(panel))));
+  // 模板编号是目录引用，导入副本时会重新分配，不属于待应用图片的画面内容。
+  const panels = ready.panels.filter((panel) => panel.section === sectionId || (panel.type === 'overlay' && overlaps(panelBounds(panel))))
+    .map((panel) => {
+      if (!panel.sourceTemplateId) return panel;
+      const { sourceTemplateId, ...appearance } = panel;
+      return appearance;
+    });
   const strokes = ready.strokes.filter((stroke) => {
     const box = panelBounds(stroke.points);
     return overlaps({ x: box.x - stroke.width / 2, y: box.y - stroke.width / 2, width: box.width + stroke.width, height: box.height + stroke.width });
@@ -257,7 +279,7 @@ export function comicAISectionFingerprint(page, sectionId) {
     return overlaps(panelBounds([[0, 0], [element.width, 0], [element.width, element.height], [0, element.height]].map(([x, y]) => ({ x: matrix[0] * x + matrix[2] * y + matrix[4], y: matrix[1] * x + matrix[3] * y + matrix[5] }))));
   });
   const layerIds = new Set([...panels, ...strokes, ...elements].map((item) => item.layerId));
-  return JSON.stringify({ id: page.id, layout: page.layout, layoutVersion: page.layoutVersion, width: page.width, height: page.height,
+  return JSON.stringify({ id: portable ? undefined : page.id, layout: page.layout, layoutVersion: page.layoutVersion, width: page.width, height: page.height,
     layers: ready.layers.filter((layer) => layerIds.has(layer.id)), panels, strokes, elements, fonts: ready.fonts });
 }
 
@@ -275,11 +297,21 @@ export function applyComicAIImage(page, sectionId, image, { originalImage, taskI
   const overlaps = (box) => box.x < bounds.x + bounds.width && box.x + box.width > bounds.x && box.y < bounds.y + bounds.height && box.y + box.height > bounds.y;
   const previousOriginal = ready.panels.find((panel) => panel.comicAISectionId === sectionId && panel.comicAIRole === 'original' && panel.comicAITaskId === taskId);
   const source = originalImage || previousOriginal?.image || image;
+  // 项目页校字只换本次生成的图层；既有手绘框、台词和其他版本可继续编辑。
+  const preserveArtwork = Boolean(page.aiWorkflow?.projectArtwork);
   const replacedLayerIds = new Set(ready.layers.filter((layer) => layer.comicAISectionId === sectionId).map((layer) => layer.id));
+  const sameTask = (item) => item.comicAISectionId === sectionId && item.comicAITaskId === taskId;
   const originalLayer = { id: createClientId(), kind: 'custom', name: 'AI 生成原图', visible: false, locked: true, comicAISectionId: sectionId, comicAIRole: 'original', comicAITaskId: taskId };
   const imageLayer = { ...originalLayer, id: createClientId(), name: 'AI 漫画底图', visible: true, locked: false, comicAIRole: 'image' };
   const textLayer = { ...imageLayer, id: createClientId(), name: 'AI 可编辑文字', comicAIRole: 'text' };
-  const panels = ready.panels.filter((panel) => !replacedLayerIds.has(panel.layerId) && panel.section !== sectionId && !(panel.type === 'overlay' && overlaps(panelBounds(panel))));
+  if (preserveArtwork) {
+    for (const layer of [originalLayer, imageLayer, textLayer]) {
+      const previous = ready.layers.find((entry) => sameTask(entry) && entry.comicAIRole === layer.comicAIRole);
+      if (previous) layer.id = previous.id;
+    }
+  }
+  const panels = ready.panels.filter((panel) => preserveArtwork ? !sameTask(panel)
+    : !replacedLayerIds.has(panel.layerId) && panel.section !== sectionId && !(panel.type === 'overlay' && overlaps(panelBounds(panel))));
   for (const [asset, layer] of [[source, originalLayer], [image, imageLayer]]) {
     const placement = comicAIImagePlacement(page, sectionId, asset);
     const { x, y, scale, width, height } = placement;
@@ -289,17 +321,23 @@ export function applyComicAIImage(page, sectionId, image, { originalImage, taskI
       image: { dataUrl: asset.dataUrl, ...placement, rotation: 0 } });
   }
   const elements = ready.elements.filter((element) => {
+    if (preserveArtwork) return !sameTask(element);
     if (replacedLayerIds.has(element.layerId)) return false;
     const matrix = comicElementMatrix(element);
     return !overlaps(panelBounds([[0, 0], [element.width, 0], [element.width, element.height], [0, element.height]].map(([x, y]) => ({ x: matrix[0] * x + matrix[2] * y + matrix[4], y: matrix[1] * x + matrix[3] * y + matrix[5] }))));
   });
   const strokes = ready.strokes.filter((stroke) => {
+    if (preserveArtwork) return true;
     if (replacedLayerIds.has(stroke.layerId)) return false;
     const box = panelBounds(stroke.points);
     return !overlaps({ x: box.x - stroke.width / 2, y: box.y - stroke.width / 2, width: box.width + stroke.width, height: box.height + stroke.width });
   });
-  const layers = [...ready.layers.filter((layer) => layer.comicAISectionId !== sectionId), originalLayer, imageLayer];
-  if (textElements.length) layers.push(textLayer);
+  const layers = ready.layers.filter((layer) => preserveArtwork || !replacedLayerIds.has(layer.id));
+  // 手绘笔迹、气泡层继续叠在项目成图上。既有画框和图片仍留在其原层。
+  const insert = preserveArtwork ? layers.findIndex((layer) => layer.kind === 'overlays' || layer.kind === 'dialogue') : -1;
+  const newArt = [originalLayer, imageLayer].filter((layer) => !layers.some((existing) => existing.id === layer.id));
+  layers.splice(insert < 0 ? layers.length : insert, 0, ...newArt);
+  if (textElements.length && !layers.some((layer) => layer.id === textLayer.id)) layers.push(textLayer);
   return { ...ready, updatedAt: Date.now(), panels, strokes, layers,
     elements: [...elements, ...textElements.map((element, order) => ({ ...element, layerId: textLayer.id, order, comicAISectionId: sectionId, comicAIRole: 'text', comicAITaskId: taskId }))] };
 }

@@ -6,6 +6,7 @@ import {
 } from './comicLayers.mjs';
 import { applyTemplate, createComicPage, createRectanglePanel, splitPanel } from './comicDocument.mjs';
 import { loadComicLibrary, saveComicCanvasDefaults, saveComicDraft, saveComicPage } from './comicStorage.mjs';
+import { comicProjectProgress, createComicProject } from './comicProjectPlanner.mjs';
 
 const visibleIds = (page) => getComicRenderItems(page).map(({ item }) => item.id);
 const mixedPage = () => ensureComicLayers({
@@ -132,7 +133,7 @@ test('模板保留锁定或隐藏图层的旧框，并且不向这些层新增�
 
 test('漫画库完整保留页面内容，默认画布尺寸与当前草稿独立保存', async () => {
   const originalIndexedDB = globalThis.indexedDB;
-  const records = new Map(['pages', 'templates', 'drafts'].map((name) => [name, new Map()]));
+  const records = new Map(['pages', 'templates', 'drafts', 'projects'].map((name) => [name, new Map()]));
   // 测试浏览器存储边界，记录按结构化克隆写入和读回，不依赖源码字段白名单。
   const database = {
     transaction() {
@@ -165,6 +166,38 @@ test('漫画库完整保留页面内容，默认画布尺寸与当前草稿独�
   } };
   try {
     assert.equal((await loadComicLibrary()).canvasDefaults, null);
+    // 旧版与新版共用同名 IndexedDB。以往这里直接把 beats 记录交给看板，会在登录后崩溃。
+    const legacy = {
+      id: 'book', title: '车站', source: '雨夜送行', createdAt: 1, currentBeatId: 'farewell',
+      outline: { story: '在车站道别', cards: [{ id: 'hero', kind: 'character', name: '主角', appearance: 'boy' }],
+        segments: [{ id: 'station', title: '送别', pageBudget: 2 }] },
+      beats: [{ id: 'farewell', segmentId: 'station', action: '挥手', cardIds: ['hero'], pageId: 'sheet', sourceLines: ['再见'] }],
+      chat: [{ id: 'edit', instruction: '改为夜晚', summary: '场景已改为夜晚' }],
+    };
+    const sheet = { ...createComicPage(), id: 'sheet', projectBeatId: 'farewell', storageRevision: 2,
+      projectDrawing: { expectedUnits: 1, units: { whole: { status: 'completed' } } } };
+    records.get('projects').set(legacy.id, structuredClone(legacy));
+    const modern = createComicProject({ source: '新作', writingLanguage: 'zh' });
+    records.get('projects').set(modern.id, modern);
+    records.get('projects').set('empty', { id: 'empty', createdAt: 1, title: '', outline: null, beats: [], chat: [] });
+    records.get('drafts').set('active-project', { id: 'active-project', projectId: legacy.id });
+    records.get('drafts').set(legacy.id, { id: legacy.id, page: { ...sheet, title: '旧草稿', storageRevision: 1 } });
+    records.get('pages').set(sheet.id, sheet);
+    const restored = await loadComicLibrary();
+    const book = restored.projects.find(({ id }) => id === legacy.id);
+    const progress = comicProjectProgress(book);
+    assert.equal(progress.generatedPages, 1);
+    assert.deepEqual([progress.currentPage.chapterId, progress.currentPage.comicPageId, restored.draft.projectPageId], ['station', 'sheet', 'farewell']);
+    assert.equal(restored.draft.storageRevision, 2);
+    assert.equal(restored.draft.projectId, legacy.id);
+    assert.equal(restored.pages.find((item) => item.id === sheet.id).projectId, legacy.id);
+    assert.equal(book.pages[0].dialogue, '再见');
+    assert.equal(book.pages[0].cast[0].characterId, book.characters[0].id);
+    assert.deepEqual(book.messages.map(({ role, text }) => [role, text]), [['user', '改为夜晚'], ['assistant', '场景已改为夜晚']]);
+    assert.deepEqual(restored.projects.find(({ id }) => id === modern.id), modern);
+    assert.equal(comicProjectProgress(restored.projects.find(({ id }) => id === 'empty')).plannedPages, 0);
+    assert.deepEqual(records.get('projects').get(legacy.id), legacy);
+    records.get('pages').delete(sheet.id);
     const canvasDefaults = { width: 901.5, height: 1603 };
     await saveComicCanvasDefaults(canvasDefaults);
     const page = mixedPage();
@@ -190,6 +223,13 @@ test('漫画库完整保留页面内容，默认画布尺寸与当前草稿独�
     assert.deepEqual(reopened.canvasDefaults, nextDefaults);
     assert.deepEqual(reopened.draft, oldPage);
     assert.deepEqual(reopened.pages, library.pages);
+    // 仅切进空项目时恢复其工作区，不把空白占位当作待保存的新画布。
+    const placeholder = { ...createComicPage(), projectId: modern.id };
+    await saveComicDraft(placeholder, true);
+    const blank = await loadComicLibrary();
+    assert.equal(blank.draft.projectId, modern.id);
+    assert.equal(blank.draftSaved, true);
+    assert.ok(!blank.pages.some((sheet) => sheet.id === placeholder.id));
   } finally {
     globalThis.indexedDB = originalIndexedDB;
   }

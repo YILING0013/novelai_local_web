@@ -1,6 +1,61 @@
 import { COMIC_LAYOUTS } from './comicDocument.mjs';
 import { ensureComicLayers } from './comicLayers.mjs';
+import { readStoredComicProject } from './comicProjectPlanner.mjs';
 import { validateComicAIPlan } from './comicAI.mjs';
+
+/**
+ * 从浏览器共享模板库选出当前作品创建的模板及画框实际引用的外部模板。
+ * @param {object|null} project 项目元数据，旧版整库包没有此字段。
+ * @param {Array} pages 需要交付的画布，含历史版本；分镜原始快照也可以套过独立模板。
+ * @param {Array} templates 浏览器或归档中的模板目录。
+ * @returns {Array} 随该项目一同复制的自定义模板。
+ */
+export function comicProjectTemplates(project, pages, templates) {
+  const used = new Set();
+  for (const page of pages) {
+    for (const source of [page, page.aiWorkflow?.referenceSnapshot]) {
+      for (const panel of source?.panels || []) if (panel.sourceTemplateId) used.add(panel.sourceTemplateId);
+    }
+  }
+  return templates.filter((template) => (template.projectId || null) === (project?.id || null) || used.has(template.id));
+}
+
+/**
+ * 导入和导出均剥离只对原工作台有效的绘制回执，已获得的图片仍可应用或继续编辑。
+ * @param {object} page 本机画布或已验证的外部画布。
+ * @param {string} [id] 复制独立画布时的新编号，旧版单页绘制指纹同步更新。
+ * @returns {object} 可安全复制且不会自动重发原任务的画布。
+ */
+export function portableComicPage(page, id = page.id) {
+  const drawing = page.projectDrawing;
+  const { storageRevision, ...portablePage } = page;
+  let portable = { ...portablePage, id };
+  if (drawing) {
+    const units = Object.fromEntries(Object.entries(drawing.units).map(([key, unit]) => {
+      const { jobId, receipt, owner, ...data } = unit;
+      const status = data.status === 'completed' || (data.status === 'pending' && data.originalImage) ? data.status : 'unknown';
+      return [key, { ...data, status }];
+    }));
+    portable.projectDrawing = { revision: drawing.revision, mode: drawing.mode, expectedUnits: drawing.expectedUnits, units };
+  }
+  if (page.aiWorkflow?.referenceSnapshot) {
+    portable.aiWorkflow = { ...page.aiWorkflow, referenceSnapshot: portableComicPage(page.aiWorkflow.referenceSnapshot, id) };
+  }
+  if (page.aiWorkflow && id !== page.id) {
+    const prefix = `{"id":${JSON.stringify(page.id)},"layout":`;
+    const sections = Object.fromEntries(Object.entries(page.aiWorkflow.sections).map(([key, state]) => {
+      const next = { ...state };
+      for (const field of ['fingerprint', 'appliedFingerprint']) {
+        if (typeof next[field] === 'string' && next[field].startsWith(prefix)) {
+          next[field] = `{"id":${JSON.stringify(id)},"layout":${next[field].slice(prefix.length)}`;
+        }
+      }
+      return [key, next];
+    }));
+    portable.aiWorkflow = { ...portable.aiWorkflow, sections };
+  }
+  return portable;
+}
 
 const FORMAT = 'novelai-comic-project';
 const MANIFEST = 'comic-project.json';
@@ -8,10 +63,10 @@ const EXTENSIONS = { 'image/png': 'png', 'image/jpeg': 'jpg', 'image/webp': 'web
 
 /**
  * 导出可继续编辑的漫画项目，素材去重后独立放进 assets，当前草稿覆盖包内同名页面。
- * @param {{pages:Array,templates:Array,draft:object}} library 当前页面库、自定义模板及正在编辑的页面。
+ * @param {{pages:Array,templates:Array,draft:object,projects?:Array}} library 当前页面库、自定义模板、正在编辑的页面及漫画项目。
  * @returns {Promise<Blob>} 带版本号、完整编辑数据和素材的 ZIP 项目包。
  */
-export async function exportComicProject({ pages, templates, draft }) {
+export async function exportComicProject({ pages, templates, draft, projects = [] }) {
   const { default: JSZip } = await import('jszip');
   const archive = new JSZip();
   const assets = {};
@@ -58,7 +113,7 @@ export async function exportComicProject({ pages, templates, draft }) {
     return value;
   }
 
-  const content = await pack({ pages: ordered.map((page, order) => ({ ...page, order })), templates, activePageId: draft?.id || ordered[0]?.id });
+  const content = await pack({ pages: ordered.map((page, order) => ({ ...portableComicPage(page), order })), templates, projects, activePageId: draft?.id || ordered[0]?.id || null });
   archive.file(MANIFEST, JSON.stringify({ format: FORMAT, version: 1, exportedAt: new Date().toISOString(), ...content, assets }, null, 2));
   return archive.generateAsync({ type: 'blob', compression: 'DEFLATE', compressionOptions: { level: 6 } });
 }
@@ -72,6 +127,14 @@ function validatePage(page, allowWorkflow = true) {
   if (!page || typeof page.id !== 'string' || typeof page.title !== 'string' || !Object.hasOwn(COMIC_LAYOUTS, page.layout) ||
     ![undefined, 1, 2].includes(page.layoutVersion) || ![page.width, page.height].every((value) => Number.isInteger(value) && value > 0) ||
     !collection(page.panels) || !collection(page.strokes) || !collection(page.elements) || !collection(page.layers) || !page.layers.length || !collection(page.fonts)) throw new Error('Invalid comic page.');
+  if (page.projectDrawing) {
+    const { units } = page.projectDrawing;
+    if (!units || typeof units !== 'object' || Array.isArray(units)
+      || Object.values(units).some((unit) => !unit || typeof unit.status !== 'string' || (unit.originalImage
+        && (!image(unit.originalImage.dataUrl) || !Number.isSafeInteger(unit.originalImage.width) || unit.originalImage.width < 1
+          || !Number.isSafeInteger(unit.originalImage.height) || unit.originalImage.height < 1)))) throw new Error('Invalid comic project drawing.');
+  }
+  if (page.projectSpread && (page.width < 2 || !['ltr', 'rtl'].includes(page.readingDirection))) throw new Error('Invalid comic spread.');
   const layers = new Set(page.layers.map((layer) => layer.id));
   if (page.layers.some((layer) => typeof layer.name !== 'string' || typeof layer.visible !== 'boolean' || typeof layer.locked !== 'boolean') ||
     [...page.panels, ...page.strokes, ...page.elements].some((item) => !layers.has(item.layerId) || !finite(item.order))) throw new Error('Invalid comic layer.');
@@ -101,18 +164,22 @@ function validatePage(page, allowWorkflow = true) {
       if (!Number.isInteger(section.id) || section.id < 0 || section.id >= COMIC_LAYOUTS[page.layout].sections
         || !((section.width === 832 && section.height === 1216) || (section.width === 1216 && section.height === 832)) || !Array.isArray(section.referencePanels)
         || section.referencePanels.some((panel) => typeof panel.id !== 'string' || !Number.isInteger(panel.number)
-          || ![panel.width, panel.height, panel.center?.x, panel.center?.y].every((value) => finite(value) && value >= 0 && value <= 1))) throw new Error('Invalid comic AI reference panel.');
+          || ![panel.width, panel.height, panel.center?.x, panel.center?.y].every((value) => finite(value) && value >= 0 && value <= 1)
+          || (panel.points !== undefined && (!points(panel.points, 3) || panel.points.some(({x,y}) => x < 0 || x > 1 || y < 0 || y > 1))))) throw new Error('Invalid comic AI reference panel.');
     }
     if (workflow.referenceSnapshot) validatePage(workflow.referenceSnapshot, false);
     for (const [id, state] of Object.entries(workflow.sections)) {
-      if (!input.sections.some((section) => String(section.id) === id) || !state || typeof state.status !== 'string') throw new Error('Invalid comic AI state.');
+      const unit = page.projectDrawing?.mode === 'panels' && page.projectDrawing.units[id];
+      const panelReview = unit?.originalImage && unit.taskId === state?.taskId && workflow.plan?.sections.some(section =>
+        section.panels.some(panel => `s${section.id}/${panel.id}` === id));
+      if (!state || typeof state.status !== 'string' || (!input.sections.some(section => String(section.id) === id) && !panelReview)) throw new Error('Invalid comic AI state.');
       for (const key of ['originalImage', 'cleanedImage', 'maskImage']) {
         const asset = state[key];
         if (asset && (!image(asset.dataUrl) || !finite(asset.width) || asset.width <= 0 || !finite(asset.height) || asset.height <= 0)) throw new Error('Invalid comic AI image.');
       }
       if (state.ocr !== undefined) {
         const ocr = state.ocr;
-        const original = state.originalImage;
+        const original = panelReview ? unit.originalImage : state.originalImage;
         if (!ocr || !original || !['native', 'webgpu', 'wasm'].includes(ocr.backend) || !Array.isArray(ocr.lines) || ocr.lines.length > 100
           || ocr.lines.some((line) => {
             const bounds = line?.bounds;
@@ -129,7 +196,7 @@ function validatePage(page, allowWorkflow = true) {
         if (typeof state.assignments !== 'object' || Array.isArray(state.assignments) || Object.keys(state.assignments).length > 100) throw new Error('Invalid comic AI assignment.');
         for (const value of Object.values(state.assignments)) {
           if (value === null || typeof value === 'string') continue;
-          if (!value || Array.isArray(value) || !['erase', 'replace'].includes(value.action)) throw new Error('Invalid comic AI assignment.');
+          if (!value || Array.isArray(value) || !['auto', 'erase', 'replace'].includes(value.action)) throw new Error('Invalid comic AI assignment.');
           // 自定义文本允许暂存空草稿；真正应用前由编辑器和请求入口检查非空。
           if (value.action === 'replace' && (typeof value.text !== 'string' || value.text.length > 2000 || !['horizontal-tb', 'vertical-rl'].includes(value.direction))) throw new Error('Invalid comic AI custom text.');
         }
@@ -162,7 +229,7 @@ export async function readComicProject(file) {
   const entry = archive.file(MANIFEST);
   if (!entry) throw new Error('This is not an editable comic project.');
   const manifest = JSON.parse(await entry.async('string'));
-  if (manifest.format !== FORMAT || manifest.version !== 1 || !Array.isArray(manifest.pages) || !manifest.pages.length || !Array.isArray(manifest.templates) || !manifest.assets) throw new Error('Unsupported comic project.');
+  if (manifest.format !== FORMAT || ![1, 2].includes(manifest.version) || !Array.isArray(manifest.pages) || (manifest.version === 1 && !manifest.pages.length && !manifest.projects?.length) || !Array.isArray(manifest.templates) || !manifest.assets) throw new Error('Unsupported comic project.');
   const assets = new Map();
   for (const [path, info] of Object.entries(manifest.assets)) {
     if (!/^assets\/\d+\.[a-z0-9]+$/.test(path) || !archive.file(path) || typeof info?.prefix !== 'string' || !/^data:[\w/+.-]+(?:;[^,]*)?$/.test(info.prefix) || typeof info.mime !== 'string') throw new Error('Missing or invalid comic asset.');
@@ -187,8 +254,21 @@ export async function readComicProject(file) {
   }
   const pages = unpack(manifest.pages);
   pages.forEach((page) => validatePage(page));
-  if (new Set(pages.map((page) => page.id)).size !== pages.length || !pages.some((page) => page.id === manifest.activePageId)) throw new Error('Invalid comic page order.');
+  if (new Set(pages.map((page) => page.id)).size !== pages.length || (pages.length ? !pages.some((page) => page.id === manifest.activePageId) : manifest.activePageId !== null)) throw new Error('Invalid comic page order.');
   const templates = unpack(manifest.templates);
   for (const template of templates) if (!template || typeof template.id !== 'string' || typeof template.name?.zh !== 'string' || typeof template.name?.en !== 'string' || !Array.isArray(template.panels) || template.panels.some((panel) => !Number.isFinite(panel.borderWidth) || !Array.isArray(panel.points) || panel.points.length < 3 || panel.points.some((point) => !Number.isFinite(point.x) || !Number.isFinite(point.y)))) throw new Error('Invalid comic template.');
-  return { pages: pages.map(ensureComicLayers), templates, activePageId: manifest.activePageId };
+  // 两种旧归档分别存整库或单个作品；读取时统一成看板所需的项目列表。
+  let projects = unpack(manifest.projects || []);
+  if (manifest.version === 2) {
+    const legacy = unpack(manifest.project);
+    if (!legacy || !Array.isArray(legacy.beats) || !Array.isArray(legacy.chat)) throw new Error('Invalid comic story project.');
+    const canvases = new Map(pages.map((page) => [page.id, page]));
+    projects = [readStoredComicProject(legacy, canvases)];
+    for (const page of pages) if (page.projectBeatId) page.projectPageId = page.projectBeatId;
+  }
+  const identified = (items) => Array.isArray(items) && items.every((item) => item && typeof item.id === 'string');
+  if (!Array.isArray(projects) || projects.some((project) => !project || project.version !== 1 || typeof project.id !== 'string' || typeof project.title !== 'string'
+    || !['characters', 'items', 'chapters', 'pages', 'messages'].every((key) => identified(project[key]))
+    || project.pages.some((page) => typeof page.chapterId !== 'string' || !Array.isArray(page.cast) || (page.comicPageId !== null && typeof page.comicPageId !== 'string')))) throw new Error('Invalid comic story project.');
+  return { pages: pages.map(ensureComicLayers), templates, projects, activePageId: manifest.activePageId };
 }

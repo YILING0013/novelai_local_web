@@ -6,7 +6,7 @@ param(
 $ErrorActionPreference = 'Stop'
 $projectRoot = Split-Path $PSScriptRoot -Parent
 Set-Location -LiteralPath $projectRoot
-$releaseRepo = 'YILING0013/novelai_local_web'
+$releaseRepo = 'Larissafro/novelai_local_web'
 
 # 只发布已经推送的干净源码；构建产物、密钥与临时记录都不进入源码提交。
 if ((git status --porcelain).Count -gt 0) { throw 'Commit and push all source changes before building a release.' }
@@ -76,6 +76,7 @@ if ($manifest.platforms.'windows-x86_64'.signature -ne (Get-Content -LiteralPath
 if ($manifest.platforms.'windows-x86_64'.url -ne "https://github.com/$releaseRepo/releases/download/$tag/$assetName") { throw 'Unexpected release asset URL.' }
 
 # 所有资产先上传到草稿，最后一次发布让清单与安装包一起可见；不覆盖历史版本。
+if ((gh api --hostname github.com user --jq '.login') -cne 'Larissafro') { throw 'Publishing requires the Larissafro GitHub account.' }
 gh release view $tag --repo $releaseRepo *> $null
 if ($LASTEXITCODE -eq 0) { throw "Release $tag already exists; publish a new version instead of overwriting it." }
 gh release create $tag $asset ($asset + '.sig') (Join-Path $output 'latest.json') (Join-Path $output 'SHA256SUMS.txt') --repo $releaseRepo --draft --title "NovelAI Local $version" --notes-file (Join-Path $output 'release-notes.md')
