@@ -142,10 +142,10 @@ export async function saveComicPage(page, { project, draft = false, baseDrawing 
   return new Promise((resolve, reject) => {
     const transaction = database.transaction(['pages', ...(project ? ['projects'] : []), ...(draft ? ['drafts'] : [])], 'readwrite');
     const store = transaction.objectStore('pages');
-    const request = store.getAll();
+    const request = store.get(page.id);
     let saved;
     request.onsuccess = () => {
-      const existing = request.result.find((item) => item.id === page.id);
+      const existing = request.result;
       if (existing && drawingState(existing.projectDrawing) !== drawingState(baseDrawing)) {
         // 晚到的原图只允许并回原任务；过时的编辑页和重复派单不能覆盖较新的回执。
         if (resultTaskId && update && Object.values(existing.projectDrawing?.units || {}).some((unit) => unit.taskId === resultTaskId)) {
@@ -156,11 +156,23 @@ export async function saveComicPage(page, { project, draft = false, baseDrawing 
           return;
         }
       }
-      const order = page.order ?? existing?.order ?? Math.max(-1, ...request.result.map((item) => item.order)) + 1;
-      saved = { ...ensureComicLayers(page), order, updatedAt: Date.now() };
-      store.put(saved);
-      if (project) transaction.objectStore('projects').put(project);
-      if (draft) transaction.objectStore('drafts').put({ id: 'current', page: saved, savedWithLibrary: true });
+      const writePage = (order) => {
+        saved = { ...ensureComicLayers(page), order, updatedAt: Date.now() };
+        store.put(saved);
+        if (project) transaction.objectStore('projects').put(project);
+        if (draft) transaction.objectStore('drafts').put({ id: 'current', page: saved, savedWithLibrary: true });
+      };
+      const order = page.order ?? existing?.order;
+      if (order != null) { writePage(order); return; }
+      // 新建画布才需要查找最后一页。逐条读取，避免把所有历史原图同时复制进内存。
+      let lastOrder = -1;
+      const cursor = store.openCursor();
+      cursor.onsuccess = () => {
+        const row = cursor.result;
+        if (!row) { writePage(lastOrder + 1); return; }
+        lastOrder = Math.max(lastOrder, row.value.order);
+        row.continue();
+      };
     };
     transaction.oncomplete = () => resolve(saved);
     transaction.onabort = () => reject(transaction.error || new Error('Comic page save aborted.'));
@@ -421,6 +433,17 @@ export async function renderComicPage(page) {
 }
 
 /**
+ * 将绘制好的整张漫画或拆出的半页按原始分辨率编码为 PNG。
+ * @param {HTMLCanvasElement} canvas 已绘制的漫画画布。
+ * @returns {Promise<Blob>} 可单独保存或放入压缩包的 PNG 图片。
+ */
+export function comicCanvasToPng(canvas) {
+  return new Promise((resolve, reject) => {
+    canvas.toBlob((blob) => blob ? resolve(blob) : reject(new Error('Unable to export a comic page.')), 'image/png');
+  });
+}
+
+/**
  * 按传入的漫画页顺序导出 PNG 压缩包，文件名从 001.png 开始。
  * @param {Array} pages 按用户阅读顺序排列的已保存漫画页。
  * @returns {Promise<Blob>} 可通过下载链接保存的 ZIP 文件。
@@ -442,9 +465,7 @@ export async function exportComicZip(pages) {
         output.height = canvas.height;
         output.getContext('2d').drawImage(canvas, x, 0, output.width, output.height, 0, 0, output.width, output.height);
       }
-      const blob = await new Promise((resolve, reject) => {
-        output.toBlob((result) => result ? resolve(result) : reject(new Error('Unable to export a comic page.')), 'image/png');
-      });
+      const blob = await comicCanvasToPng(output);
       archive.file(`${String(number++).padStart(3, '0')}.png`, await blob.arrayBuffer());
     }
   }

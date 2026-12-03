@@ -7,9 +7,10 @@ import { searchPromptTags } from './searchPromptTags.mjs';
  * @param {HTMLTextAreaElement} input 当前输入框。
  * @param {number} position 光标在文本中的位置。
  * @param {number} [anchorStart=position] 标签起点，建议弹窗从本行文字左侧展开。
+ * @param {string} [text=input.value] 取得光标和标签起点时的文本。
  * @returns {DOMRect} 视口内可见的光标矩形。
  */
-export function getCaretRect(input, position, anchorStart = position) {
+export function getCaretRect(input, position, anchorStart = position, text = input.value) {
   const style = getComputedStyle(input);
   const mirror = document.createElement('div');
   for (const property of ['fontFamily', 'fontSize', 'fontWeight', 'fontStyle', 'lineHeight', 'letterSpacing',
@@ -20,9 +21,9 @@ export function getCaretRect(input, position, anchorStart = position) {
     position: 'fixed', left: '0', top: '0', visibility: 'hidden', pointerEvents: 'none',
     boxSizing: 'border-box', width: `${input.clientWidth}px`,
   });
-  mirror.textContent = input.value.slice(0, position);
+  mirror.textContent = text.slice(0, position);
   const marker = document.createElement('span');
-  marker.textContent = input.value.slice(position) || '\u200b';
+  marker.textContent = text.slice(position) || '\u200b';
   mirror.appendChild(marker);
   document.body.appendChild(mirror);
   const caret = marker.getClientRects()[0];
@@ -33,9 +34,9 @@ export function getCaretRect(input, position, anchorStart = position) {
     const start = document.createRange();
     start.setStart(mirror.firstChild, anchorStart);
     start.setEnd(mirror.firstChild, anchorStart + 1);
-    const text = start.getBoundingClientRect();
+    const firstChar = start.getBoundingClientRect();
     // 标签换行后，弹窗跟随光标所在行，左缘与换行处的文字对齐。
-    left = Math.abs(text.top - caret.top) < lineHeight / 2 ? text.left : parseFloat(style.paddingLeft);
+    left = Math.abs(firstChar.top - caret.top) < lineHeight / 2 ? firstChar.left : parseFloat(style.paddingLeft);
   }
   const x = Math.min(bounds.right - 8, Math.max(bounds.left + 2, bounds.left + input.clientLeft + left - input.scrollLeft));
   const y = Math.min(bounds.bottom - lineHeight, Math.max(bounds.top, bounds.top + input.clientTop + caret.top - input.scrollTop));
@@ -90,7 +91,8 @@ export default function usePromptSuggestions({ value, onChange, onChoose, inputR
     setTags([]);
     setActiveIndex(-1);
     setContext({ ...range, text, command, anchor: {
-      contextElement: input, getBoundingClientRect: () => getCaretRect(input, end, range.start),
+      // 换词时 Popper 仍可能测量上一组候选，旧光标必须用当时的文本定位。
+      contextElement: input, getBoundingClientRect: () => getCaretRect(input, end, range.start, text),
     } });
   };
 

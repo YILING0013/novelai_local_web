@@ -134,6 +134,7 @@ test('模板保留锁定或隐藏图层的旧框，并且不向这些层新增�
 test('漫画库完整保留页面内容，默认画布尺寸与当前草稿独立保存', async () => {
   const originalIndexedDB = globalThis.indexedDB;
   const records = new Map(['pages', 'templates', 'drafts', 'projects'].map((name) => [name, new Map()]));
+  let pageScans = 0;
   // 测试浏览器存储边界，记录按结构化克隆写入和读回，不依赖源码字段白名单。
   const database = {
     transaction() {
@@ -149,8 +150,19 @@ test('漫画库完整保留页面内容，默认画布尺寸与当前草稿独�
             return request;
           };
           return {
-            getAll: () => read([...store.values()]),
+            getAll: () => { if (name === 'pages') pageScans++; return read([...store.values()]); },
             get: (id) => read(store.get(id)),
+            openCursor: () => {
+              if (name === 'pages') pageScans++;
+              const request = {}, rows = store.values();
+              const advance = () => queueMicrotask(() => {
+                const row = rows.next();
+                request.result = row.done ? null : { value: structuredClone(row.value), continue: advance };
+                request.onsuccess();
+              });
+              advance();
+              return request;
+            },
             put: (value) => store.set(value.id, structuredClone(value)),
           };
         },
@@ -230,6 +242,11 @@ test('漫画库完整保留页面内容，默认画布尺寸与当前草稿独�
     assert.equal(blank.draft.projectId, modern.id);
     assert.equal(blank.draftSaved, true);
     assert.ok(!blank.pages.some((sheet) => sheet.id === placeholder.id));
+    const scansBeforeEdit = pageScans;
+    await saveComicPage({ ...saved, title: '继续修订' }, { draft: true });
+    assert.equal(pageScans, scansBeforeEdit);
+    assert.equal(records.get('pages').get(saved.id).title, '继续修订');
+    assert.equal(records.get('drafts').get('current').page.title, '继续修订');
   } finally {
     globalThis.indexedDB = originalIndexedDB;
   }

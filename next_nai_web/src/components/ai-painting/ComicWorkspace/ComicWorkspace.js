@@ -5,12 +5,14 @@ import { forwardRef, Fragment, useCallback, useEffect, useImperativeHandle, useM
 import { Alert, Box, Button, ButtonBase, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton, ListItemIcon, Menu, MenuItem, Paper, Snackbar, Stack, Tab, Tabs, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography, useMediaQuery, useTheme } from '@mui/material';
 import { Add, ArrowBack, ArrowDownward, ArrowForward, ArrowUpward, BrushOutlined, Check, Close, ContentCopy, ContentCut, CropFree, DashboardOutlined, DeleteOutline, DriveFileRenameOutline, Download, Flip, ImageOutlined, LayersOutlined, Menu as MenuIcon, MouseOutlined, PanToolOutlined, PlayArrow, Redo, SaveOutlined, SettingsOutlined, TextFields, Undo, UploadFile, ZoomIn, ChatBubbleOutline, AutoAwesome } from '@mui/icons-material';
 import { Eraser } from 'lucide-react';
+import { saveAs } from 'file-saver';
 import { useI18n } from '@/i18n/I18nProvider';
 import { downloadBlobToFile, fetchUrlAsBlob } from '@/utils/mediaAssets';
+import { sanitizeFileNamePart } from '../tools/ImageTools/ImageSaveUtils';
 import comicClient from '@/utils/ApiClient';
 import { COMIC_LAYOUTS, COMIC_TEMPLATES, applyTemplate, canRestoreComicPageSnapshot, comicContentBounds, convertPanelType, createComicPage, createComicTemplate, createRectanglePanel, fitPanelImage, getComicLayoutSize, isComicPanelInterior, movePanel, movePanelEdge, movePanelVertex, panelBounds, placeComicPanelBadge, resizeComicPage, rotatePanel, sectionBounds, splitPanelAlongPath, transformPanelImage } from './comicDocument.mjs';
 import { comicCutIntersections, snapComicCutPoint, snapPanelAngle, snapPanelDrag } from './comicSnapping.mjs';
-import { deleteComicPage, deleteComicProject, deleteComicTemplate, exportComicZip, importComicProject, loadComicLibrary, saveComicCanvasDefaults, saveComicDraft, saveComicPage, saveComicProject, saveComicTemplate, swapComicPageOrder } from './comicStorage.mjs';
+import { comicCanvasToPng, deleteComicPage, deleteComicProject, deleteComicTemplate, exportComicZip, importComicProject, loadComicLibrary, renderComicPage, saveComicCanvasDefaults, saveComicDraft, saveComicPage, saveComicProject, saveComicTemplate, swapComicPageOrder } from './comicStorage.mjs';
 import { comicProjectTemplates, exportComicProject, readComicProject } from './comicProject.mjs';
 import ComicCropDialog from './ComicCropDialog';
 import ComicElementArt from './ComicElementArt';
@@ -77,7 +79,6 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
   const compactAndroid = androidLayout && isMobile;
   const shortViewport = useMediaQuery('(min-width: 600px) and (max-height: 500px)');
   const c = messages[locale];
-  const textRef = useRef(c); textRef.current = c;
   const language = locale === 'zh-CN' ? 'zh' : 'en';
   const [page, setPage] = useState(null);
   const pageRef = useRef(null);
@@ -205,6 +206,8 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
   const [dirty, setDirty] = useState(false);
   const [busy, setBusy] = useState(false);
   const [storageReady, setStorageReady] = useState(false);
+  const [libraryReadFailed, setLibraryReadFailed] = useState(false);
+  const [loadAttempt, setLoadAttempt] = useState(0);
   const [view, setView] = useState({ zoom: 1, x: 0, y: 0 });
   const viewRef = useRef(view); viewRef.current = view;
   const zoom = view.zoom;
@@ -268,7 +271,7 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
 
   useEffect(() => {
     const flush = (event) => {
-      if (pageRef.current && !demoProject) event.detail.waitUntil(savePage(true));
+      if (storageReady && pageRef.current && !demoProject) event.detail.waitUntil(savePage(true));
     };
     window.addEventListener('desktop-flush-before-update', flush);
     return () => window.removeEventListener('desktop-flush-before-update', flush);
@@ -303,6 +306,7 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
       return;
     }
     let mounted = true;
+    pageRef.current = null; setPage(null); setStorageReady(false); setLibraryReadFailed(false);
     loadComicLibrary().then((library) => {
       if (!mounted) return;
       pagesRef.current = library.pages; setPages(library.pages); setTemplates(library.templates);
@@ -311,9 +315,9 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
       setCanvasDefaults(library.canvasDefaults);
       // 新版的当前页和页面库在同一事务写入，旧版独立草稿首次打开时补存进页面库。
       setDirty(Boolean(library.draft && !library.draftSaved)); setStorageReady(true);
-    }).catch(() => { if (mounted) { setNotice({ severity: 'error', text: textRef.current.storageError }); const draft = createComicPage(); pageRef.current = draft; setPage(draft); } });
+    }).catch(() => { if (mounted) setLibraryReadFailed(true); });
     return () => { mounted = false; };
-  }, [demoProject]);
+  }, [demoProject, loadAttempt]);
 
   useEffect(() => {
     if (page?.fonts.length) loadComicFonts(page.fonts).catch(() => setNotice({ severity: 'error', text: c.fontError }));
@@ -581,8 +585,9 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
 
   async function openEditorPage(id) {
     const target = getAIPage(id);
-    if (!target || target.projectId !== pageRef.current.projectId) { setNotice({ severity: 'warning', text: w('该画布页已删除。', 'That canvas page was deleted.') }); return; }
+    if (!target || (target.projectId || null) !== (pageRef.current.projectId || null)) { setNotice({ severity: 'warning', text: w('该画布页已删除。', 'That canvas page was deleted.') }); return; }
     if (pageRef.current.id !== id && !await navigate(target)) return;
+    setPagesOpen(false); setFocusPageId(null);
     setAIView('canvas'); setDockTab('page');
   }
 
@@ -692,7 +697,7 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
     if (demoProject) {
       if (fresh) { pagesRef.current = [...pagesRef.current, next]; setPages(pagesRef.current); }
       loadPage(next, fresh);
-      return;
+      return true;
     }
     try {
       if ((dirty || savingPage.current) && !await savePage(true)) return false;
@@ -1154,7 +1159,10 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
     if (!event.repeat || event.code === 'Space' || ['[', ']'].includes(key)) { action(); setLastAction(label); }
   };
 
-  if (!page) return <Box sx={{ p: 4 }}><Typography>{c.loading}</Typography></Box>;
+  if (!page) return <Box sx={{ p: 4 }}>{libraryReadFailed
+    ? <Alert severity="error" action={<Button color="inherit" onClick={() => setLoadAttempt((attempt) => attempt + 1)}>{w('重试', 'Retry')}</Button>}>
+      {w('无法读取本机漫画库。请重试，已保存的漫画和草稿会保留。', 'Could not read your comic library. Try again. Your saved pages and draft are preserved.')}
+    </Alert> : <Typography>{c.loading}</Typography>}</Box>;
 
   const sectionLabels = page.layout === 'spreadPortrait' ? [c.left, c.right] : [c.top, c.bottom];
   const comicPageSelection = (COMIC_LAYOUTS[page.layout].sections === 2 || (compactAndroid && mode === 'manual')) && <Box sx={{ display: 'flex', gap: 1, minWidth: 0 }}>
@@ -1257,9 +1265,9 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
     }
     setRenaming(null);
   }
-  function newPage() {
+  async function newPage() {
     if (activeProject) return perform(addProjectPage);
-    return navigate(createComicPage(page.layout, 'blank', getComicLayoutSize(page.layout, canvasDefaults)), true);
+    if (await navigate(createComicPage(page.layout, 'blank', getComicLayoutSize(page.layout, canvasDefaults)), true)) setAIView('canvas');
   }
   // 右侧只放漫画页历史：项目页按章节排列，底部固定「新建一页」；项目切换、导入导出在编排面板和顶部栏。
   const pageLibrary = (<Box component="aside" data-testid="comic-page-library" sx={{ borderLeft: 1, borderColor: 'divider', display: 'flex', flexDirection: 'column', minHeight: 0, height: '100%', bgcolor: 'background.paper', '& .MuiTypography-subtitle2': { fontSize: 11 } }}>
@@ -1297,7 +1305,7 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
         {unassignedCanvases.length > 0 && <>
           <Typography variant="subtitle2" sx={{ mt: 1 }}>{w('未分配画布', 'Unassigned canvases')}</Typography>
           {unassignedCanvases.map((item) => <Paper key={item.id} variant="outlined" sx={{ p: 0.6, borderColor: item.id === page.id ? 'primary.main' : 'divider', flexShrink: 0 }}>
-            <ButtonBase onClick={() => { if (item.id !== page.id) navigate(item); }} sx={{ width: '100%', display: 'block', textAlign: 'left' }} aria-label={item.title || w('未命名画布', 'Untitled canvas')}>
+            <ButtonBase onClick={() => openEditorPage(item.id)} sx={{ width: '100%', display: 'block', textAlign: 'left' }} aria-label={item.title || w('未命名画布', 'Untitled canvas')}>
               {thumbnail(canvasOf(item.id))}
               <Typography variant="caption" noWrap component="div" sx={{ mt: 0.5 }}>{item.title || w('未命名画布', 'Untitled canvas')}</Typography>
             </ButtonBase>
@@ -1314,7 +1322,7 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
       </> : <>
         {!scopedPages.length && <Typography color="text.secondary" variant="body2" sx={{ py: 3, textAlign: 'center' }}>{c.noPages}</Typography>}
         {scopedPages.map((item, index) => <Paper key={item.id} variant="outlined" sx={{ p: 0.6, borderColor: item.id === page.id ? 'primary.main' : 'divider', flexShrink: 0 }}>
-          <ButtonBase onClick={() => { if (item.id !== page.id) navigate(item); }} sx={{ width: '100%', display: 'block', textAlign: 'left' }} aria-label={`${String(index + 1).padStart(3, '0')} ${item.title}`}>
+          <ButtonBase onClick={() => openEditorPage(item.id)} sx={{ width: '100%', display: 'block', textAlign: 'left' }} aria-label={`${String(index + 1).padStart(3, '0')} ${item.title}`}>
             {thumbnail(item)}
             <Typography variant="caption" noWrap component="div" sx={{ mt: 0.5 }}>{String(index + 1).padStart(3, '0')} · {item.title || c.pages}</Typography>
           </ButtonBase>
@@ -1493,12 +1501,21 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
           <Typography variant="caption" color="text.secondary" noWrap sx={{ display: { xs: 'none', md: 'block' } }}>{saveStatus}</Typography>
           <Divider orientation="vertical" flexItem sx={{ display: { xs: 'none', md: 'block' } }} />
           <ComicButton icon={UploadFile} label={c.importProject} tip={c.importProjectTip} disabled={Boolean(demoProject) || busy} onClick={() => projectUpload.current.click()} />
-          <ComicButton icon={Download} label={busy ? c.exportBusy : w('导出', 'Export')} disabled={Boolean(demoProject) || busy} aria-haspopup="menu" onClick={(event) => setExportMenu(event.currentTarget)} />
-          {isMobile && <ComicButton icon={MenuIcon} label={c.pages} onClick={() => setPagesOpen(true)} />}
         </>}
+        <ComicButton icon={Download} label={busy ? c.exportBusy : w('导出', 'Export')} disabled={Boolean(demoProject) || busy} aria-haspopup="menu" onClick={(event) => setExportMenu(event.currentTarget)} />
+        {isMobile && !compactAndroid && <ComicButton icon={MenuIcon} label={c.pages} onClick={() => setPagesOpen(true)} />}
     </Box>
     <Menu open={Boolean(exportMenu)} anchorEl={exportMenu} onClose={() => setExportMenu(null)} onClick={() => setExportMenu(null)}
       anchorOrigin={{ vertical: 'bottom', horizontal: 'right' }} transformOrigin={{ vertical: 'top', horizontal: 'right' }}>
+      <MenuItem disabled={pageMissing} onClick={() => perform(async () => {
+        const current = pageRef.current;
+        const png = await comicCanvasToPng(await renderComicPage(current));
+        const saved = await saveAs(png, `${sanitizeFileNamePart(current.title, 'comic-page')}.png`);
+        if (saved === false) return;
+        setNotice({ severity: 'success', text: saved === true
+          ? w('当前页 PNG 已导出', 'Current page PNG exported')
+          : w('已开始下载当前页 PNG', 'Current page PNG download started') });
+      }, c.exportError)}><ListItemIcon><ImageOutlined fontSize="small" /></ListItemIcon>{w('导出当前页 PNG', 'Export current page (PNG)')}</MenuItem>
       <Tooltip placement="left" title={c.exportProjectTip}><MenuItem onClick={() => perform(async () => {
         if (selectedIdRef.current) onSaveTask?.();
         const selection = projectsRef.current.find((item) => item.id === activeProjectId);
@@ -1797,7 +1814,8 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
         {!directorEnabled && selected && <ComicButton icon={SettingsOutlined} label={c.editTask} onClick={() => onEditTask?.(selectedBounds)} />}
         {selectedElement && <ComicButton icon={SettingsOutlined} label={c.editElement} onClick={() => setElementEditorId(selectedElement.id)} />}
         <Box ref={setCanvasActions} sx={{ display: 'contents' }} />
-        <ComicButton icon={dirty ? SaveOutlined : Check} label={c.savePage} tip={c.savedLocally} shortcut="Ctrl+S" disabled={Boolean(demoProject) || busy} onClick={() => perform(savePage)} />
+        <ComicButton icon={SaveOutlined} label={c.savePage} tip={saveStatus} shortcut="Ctrl+S" disabled={Boolean(demoProject) || busy} onClick={() => perform(savePage)}
+          sx={{ '& .MuiButton-startIcon': { ml: 0, mr: 0.7 }, '& > .MuiBox-root': { display: 'inline' } }} />
       </Paper>
       </Box>
       </Box>
