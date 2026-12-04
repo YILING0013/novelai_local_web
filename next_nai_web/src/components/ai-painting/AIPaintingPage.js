@@ -2247,11 +2247,6 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
     showNotification(t('painting.workspace.notifications.batchCancelled'), 'info');
   };
 
-  // 选择预览图
-  const handleSelectPreview = (item) => {
-    selectItem(item.id);
-  };
-
   // 删除预览图 - 优化删除逻辑
   const handleDeletePreview = useCallback((itemIdToDelete) => {
     const itemIndex = generatedItems.findIndex(item => item.id === itemIdToDelete);
@@ -2471,19 +2466,19 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
 
   // 选择上一张图片
   const handleSelectPrevious = useCallback(() => {
-    if (!currentItem || generatedItems.length <= 1) return;
-    const currentIndex = generatedItems.findIndex(img => img.id === currentItem.id);
+    if (!selectedId || generatedItems.length <= 1) return;
+    const currentIndex = generatedItems.findIndex(img => img.id === selectedId);
     const prevIndex = (currentIndex - 1 + generatedItems.length) % generatedItems.length;
     selectItem(generatedItems[prevIndex].id);
-  }, [currentItem, generatedItems, selectItem]);
+  }, [selectedId, generatedItems, selectItem]);
 
   // 选择下一张图片
   const handleSelectNext = useCallback(() => {
-    if (!currentItem || generatedItems.length <= 1) return;
-    const currentIndex = generatedItems.findIndex(img => img.id === currentItem.id);
+    if (!selectedId || generatedItems.length <= 1) return;
+    const currentIndex = generatedItems.findIndex(img => img.id === selectedId);
     const nextIndex = (currentIndex + 1) % generatedItems.length;
     selectItem(generatedItems[nextIndex].id);
-  }, [currentItem, generatedItems, selectItem]);
+  }, [selectedId, generatedItems, selectItem]);
 
   const currentItemMetadata = currentItem?.metadataStatus === 'ready' && currentItem?.metadataSource === (currentItem?.readHistoryBlob || currentItem?.src)
     ? currentItem.metadata
@@ -3049,7 +3044,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
                 {active && <ItemPreview
                   items={generatedItems}
                   currentItemId={selectedId}
-                  onSelectItem={handleSelectPreview}
+                  onSelectItem={selectItem}
                   onImportImages={importHistoryImages}
                   onAdjustImage={toggleAdjustment}
                   adjustmentActive={adjustmentActive}

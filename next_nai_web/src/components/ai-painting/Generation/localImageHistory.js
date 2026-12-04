@@ -91,7 +91,12 @@ function historyReaders(db, owner, id) {
   };
 }
 
-/** 读取账号和输出目录的轻量索引，按生成顺序返回历史，选图后才读取原图。 */
+/**
+ * 恢复轻量索引，选图后才读取原图。
+ * @param {string} account 当前账号或本机访客标识。
+ * @param {string} directory 当前输出目录。
+ * @returns {Promise<object[]>} 按生成时间排列的历史记录和文件读取函数。
+ */
 export async function restoreImageHistory(account, directory) {
   const owner = await sha256(JSON.stringify([account, directory]));
   const db = await openHistory();
@@ -116,7 +121,14 @@ export async function restoreImageHistory(account, directory) {
   }));
 }
 
-/** 将单张图片和索引一起保存或移除，保存成功后返回绑定到该记录的读取函数。 */
+/**
+ * 在同一事务中保存或移除历史图片与索引。
+ * @param {string} account 生成时的账号或访客标识。
+ * @param {string} directory 生成时的输出目录。
+ * @param {object} item 待保存或移除的历史记录。
+ * @param {boolean} remove 是否移除已有记录。
+ * @returns {Promise<object|null>} 保存成功后用于读取这张图片的函数，移除时返回 null。
+ */
 export async function writeImageHistory(account, directory, item, remove = false) {
   const owner = await sha256(JSON.stringify([account, directory]));
   const db = await openHistory();
