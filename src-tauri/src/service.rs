@@ -126,7 +126,7 @@ pub struct Session {
 }
 impl Session {
     pub fn public(&self) -> V {
-        json!({"authenticated":true,"csrf_token":self.csrf,"account_snapshot":self.snapshot})
+        json!({"authenticated":!self.token.is_empty(),"csrf_token":self.csrf,"account_snapshot":self.snapshot})
     }
 }
 pub struct Core {
@@ -320,7 +320,8 @@ impl Core {
         let (path, qs) = path.split_once('?').unwrap_or((path, ""));
         let query: Query = serde_urlencoded::from_str(qs).unwrap_or_default();
         let parts = path.trim_start_matches('/').split('/').collect::<Vec<_>>();
-        let session = self.session(caller);
+        let workspace = self.session(caller);
+        let session = workspace.clone().filter(|s| !s.token.is_empty());
         let result = async {
             let recovery = crate::account::status(self)?;
             if recovery["active"] == true
@@ -328,8 +329,7 @@ impl Core {
                 && !path.ends_with("/recovery/resolve")
                 && (path.starts_with("/api/session/")
                     || path.starts_with("/api/images/")
-                    || path.starts_with("/api/account/")
-                    || matches!(path, "/api/comic/plan" | "/api/comic/complete"))
+                    || path.starts_with("/api/account/"))
             {
                 return Err(Fault(
                     409,
@@ -346,7 +346,7 @@ impl Core {
                     crate::account::change(self, caller, op, session.as_ref(), &body).await
                 }
 
-                (["api", "session"], "GET") => Ok(session
+                (["api", "session"], "GET") => Ok(workspace
                     .as_ref()
                     .map(Session::public)
                     .unwrap_or_else(|| json!({"authenticated":false}))),
@@ -360,7 +360,7 @@ impl Core {
                     self.persist(caller, None)?;
                     Ok(json!({"authenticated":false}))
                 }
-                _ if caller != APP_CALLER && session.is_none() => {
+                _ if caller != APP_CALLER && workspace.is_none() => {
                     Err(Fault(401, "AUTH_REQUIRED".into(), "Sign in first.".into()))
                 }
                 (["api", "local", "inference", rest @ ..], _) => {

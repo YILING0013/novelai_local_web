@@ -84,3 +84,21 @@ test('作品版本与动态收藏 API 使用明确路径、JSON 与会话 CSRF',
   assert.deepEqual(JSON.parse(requests[4].options.body), { parent_id: 'v2', restore_version_id: 'v1', operation: 'restore' });
   for (const request of requests.filter(({ options }) => options.method !== 'GET')) assert.equal(request.options.headers.get('X-CSRF-Token'), 'local-test-csrf');
 });
+
+test('游客可写本地工作区，官方图片请求在发出前提示登录', async (t) => {
+  const paths = [];
+  t.mock.method(globalThis, 'fetch', async (url, options) => {
+    paths.push(url);
+    if (url === '/api/session') return Response.json({ authenticated: false, csrf_token: 'guest' });
+    assert.equal(options.headers.get('X-CSRF-Token'), 'guest');
+    return Response.json({ settings: { theme: 'dark' } });
+  });
+  const client = new ApiClient();
+  await Promise.all([client.openWorkspace(), client.openWorkspace()]);
+  for (const generate of [() => client.generateImage({}), () => client.encodeVibe('img', 1, 'model'),
+    () => client.upscaleImage({}), () => client.augmentImage({})]) {
+    await assert.rejects(generate, { status: 401, code: 'AUTH_REQUIRED' });
+  }
+  assert.deepEqual(await client.saveLocalSettings({ theme: 'dark' }), { theme: 'dark' });
+  assert.deepEqual(paths, ['/api/session', '/api/local/settings']);
+});

@@ -2,7 +2,6 @@
 import { NavigationResizeHandle, useNavigationWidth } from '@/components/ResizableNavigation';
 
 import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import dynamic from 'next/dynamic';
 import { createPortal } from 'react-dom';
 import {
@@ -97,7 +96,6 @@ const drawerWidth = 240;
 const closedDrawerWidth = 64;
 
 export default function MainPage() {
-  const router = useRouter();
   const { t } = useI18n();
   const theme = useTheme();
   const { mode, toggleTheme, primaryColors, backgroundColors, animationEnabled, animationSpeed } = useAppTheme();
@@ -147,48 +145,36 @@ export default function MainPage() {
 
   const logout = useCallback(async () => {
     await apiClient.logout();
-    router.replace('/login');
-  }, [router]);
+    await apiClient.openWorkspace();
+  }, []);
 
   useEffect(() => {
     let active = true;
     const verifySession = async () => {
       try {
-        const recovery = await apiClient.getAccountRecovery();
-        if (!active) return;
-        if (recovery.active) {
-          router.replace('/login');
-          return;
-        }
-        const session = await apiClient.getSession();
-        if (!active) return;
-        if (!session.authenticated) {
-          router.replace('/login');
-          return;
-        }
-        const snapshot = session.account_snapshot || (await apiClient.getAccount()).account_snapshot;
-        if (!active) return;
-        applyAccountSnapshot(snapshot);
-        setAuthChecking(false);
+        const session = await apiClient.openWorkspace();
+        if (active && session.authenticated) applyAccountSnapshot(session.account_snapshot);
       } catch (requestError) {
-        if (!active) return;
-        if (requestError?.status === 401 || requestError?.status === 403) router.replace('/login');
-        else {
-          setAuthCheckError(requestError?.data?.message || requestError?.code || 'ACCOUNT_UNAVAILABLE');
-          setAuthChecking(false);
-        }
+        if (active) setAuthCheckError(requestError?.data?.message || requestError.message);
+      } finally {
+        if (active) setAuthChecking(false);
       }
     };
     void verifySession();
     return () => { active = false; };
-  }, [applyAccountSnapshot, router]);
+  }, [applyAccountSnapshot]);
 
   useEffect(() => {
     const handleAccountUpdate = (event) => {
       if (event.detail) setAccountSnapshot(event.detail);
     };
+    const sessionEnded = () => { setAccountSnapshot(null); setAccountDialogOpen(false); };
     window.addEventListener('novelai:account-updated', handleAccountUpdate);
-    return () => window.removeEventListener('novelai:account-updated', handleAccountUpdate);
+    window.addEventListener('novelai:session-ended', sessionEnded);
+    return () => {
+      window.removeEventListener('novelai:account-updated', handleAccountUpdate);
+      window.removeEventListener('novelai:session-ended', sessionEnded);
+    };
   }, []);
 
   const [pages, setPages] = useState(() => {
@@ -325,16 +311,6 @@ export default function MainPage() {
     `linear-gradient(45deg, ${mode === 'light' ? primaryColors.light : primaryColors.dark} 30%, #448AFF 90%)`
   );
 
-  if (authCheckError) {
-    return (
-      <Box sx={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center', p: 2 }}>
-        <Paper sx={{ width: '100%', maxWidth: 520, p: 3, textAlign: 'center' }}>
-          <Alert severity="error">{authCheckError}</Alert>
-          <Button variant="contained" sx={{ mt: 2 }} onClick={() => window.location.reload()}>{t('common.refresh')}</Button>
-        </Paper>
-      </Box>
-    );
-  }
   if (authChecking) {
     return <Box sx={{ minHeight: '100vh', display: 'flex', alignItems: 'center', justifyContent: 'center' }}><CircularProgress size={40} /></Box>;
   }
@@ -425,12 +401,17 @@ export default function MainPage() {
                 '& .MuiOutlinedInput-root': sidebarActionSx,
               }} />
             </ListItem>
-            <Tooltip title={openDrawer ? '' : t('main.accountInfo')} placement="right" arrow>
+            <Tooltip title={openDrawer ? '' : t(accountSnapshot ? 'main.accountInfo' : 'login.login')} placement="right" arrow>
               <ListItem disablePadding sx={{ justifyContent: 'center' }}>
-                <ListItemButton onClick={() => setAccountDialogOpen(true)} aria-label={t('main.accountInfo')}
+                <ListItemButton onClick={async () => {
+                  try {
+                    if (accountSnapshot && !(await apiClient.getAccountRecovery()).active) setAccountDialogOpen(true);
+                    else window.location.assign('/login');
+                  } catch (error) { setAuthCheckError(error.message); }
+                }} aria-label={t(accountSnapshot ? 'main.accountInfo' : 'login.login')}
                   sx={{ ...sidebarActionSx, px: openDrawer ? (isMobile ? 2 : 1) : 0, justifyContent: openDrawer ? 'flex-start' : 'center' }}>
                   <ListItemIcon sx={{ minWidth: openDrawer ? (isMobile ? 46 : 34) : 0, color: theme.palette.primary.main }}><AccountIcon /></ListItemIcon>
-                  {openDrawer && <ListItemText primary={t('main.account')} sx={{ m: 0, whiteSpace: 'nowrap' }} />}
+                  {openDrawer && <ListItemText primary={t(accountSnapshot ? 'main.account' : 'login.login')} sx={{ m: 0, whiteSpace: 'nowrap' }} />}
                 </ListItemButton>
               </ListItem>
             </Tooltip>
@@ -439,6 +420,7 @@ export default function MainPage() {
         </Drawer>
 
         <Box component="main" sx={{ flexGrow: 1, minWidth: 0, p: 0, display: 'flex', flexDirection: 'column', height: '100vh', bgcolor: theme.palette.background.default, marginLeft: 0, overflow: 'auto' }}>
+          {authCheckError && <Alert severity="error" onClose={() => setAuthCheckError('')}>{authCheckError}</Alert>}
           {openPages.length > 0 && (
             <>
               {/* 移动端保留标签页；桌面导航统一使用侧栏，释放画布高度。 */}
@@ -473,7 +455,7 @@ export default function MainPage() {
                       ? <TutorialsPage active={activePage === PAGE_IDS.TUTORIALS} onStartGuide={startTutorial} />
                       : page.id === PAGE_IDS.AI_PAINTING
                       ? <><Box sx={{ display: drawingTopic ? 'none' : 'contents' }}>{React.cloneElement(page.component, {
-                        userId: accountSnapshot?.information?.email || '',
+                        userId: accountSnapshot ? (accountSnapshot.information?.email || '') : 'local-guest',
                         accountSnapshot,
                         renderModeTools, desktopEditor: editorBridge,
                         workContext, onWorkContextChange: setWorkContext,

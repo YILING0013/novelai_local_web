@@ -46,6 +46,7 @@ function generationScenario({ count = 1, fail = false, saveError = null, cancel 
     parameterEditorNode: {}, parameterEditorKey: 0, parameterEditorRef: { current: { key: 0 } },
     comicSequenceRef, comicSelectedTarget: target, useEffect: (effect) => { resumeSelectedEditor = effect; },
     setComicSequenceRunning() {},
+    liveAccountSnapshot: { subscription: { active: true } },
     imageToolBusyRef: { current: false }, comicTargetRef, comicFlightRef, comicAIFlightRef: { current: aiBusy },
     isGenerating: false, isMobile: false, mobileDrawerOpen: false,
     leftPanelMode: 'comic', generationParams: params,

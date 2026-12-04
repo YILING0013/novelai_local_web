@@ -2,8 +2,8 @@ import { NavigationResizeHandle, useNavigationWidth } from '@/components/Resizab
 import { lazy, Suspense, useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import { createPortal } from 'react-dom';
 import { useNavigate, useSearchParams } from 'react-router-dom';
-import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Drawer, IconButton, List, ListItemButton, ListItemIcon, ListItemText, Tab, Tabs, Tooltip, Typography, alpha, useMediaQuery, useTheme } from '@mui/material';
-import { AccountCircle, Brightness4, Brightness7, Brush, ChevronLeft, CollectionsOutlined, LocalOffer, Logout, PersonOutline, PhotoFilter, SchoolOutlined, Settings, Hd } from '@mui/icons-material';
+import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, Drawer, IconButton, List, ListItemButton, ListItemIcon, ListItemText, Tooltip, Typography, alpha, useMediaQuery, useTheme } from '@mui/material';
+import { AccountCircle, Brightness4, Brightness7, Brush, ChevronLeft, CollectionsOutlined, LocalOffer, Logout, PhotoFilter, SchoolOutlined, Settings, Hd } from '@mui/icons-material';
 import { PanelLeft } from 'lucide-react';
 import { open as pick } from '@tauri-apps/plugin-dialog';
 import DesktopTitleBar from '@/desktop/DesktopTitleBar';
@@ -31,14 +31,14 @@ const pages=[
   [ID.IMAGE_TAGGING,'pages.imageTagging',LocalOffer],[ID.LOCAL_UPSCALING,'pages.localUpscaling',Hd],
   [ID.TUTORIALS,'pages.tutorials',SchoolOutlined],
   [ID.SETTINGS,'pages.settings',Settings]];
-export default function Workspace({ local, onLogin, android = false, appVersion, TitleBar = DesktopTitleBar,
+export default function Workspace({ onLogin, android = false, appVersion, TitleBar = DesktopTitleBar,
   sharedImage, onSharedImageHandled, sharedImageRequest, onSharedImageRequestHandled }) {
   const {t, locale}=useI18n(),{mode,toggleTheme,animationEnabled}=useAppTheme();
   const theme = useTheme();
   const narrow = useMediaQuery(theme.breakpoints.down('md'));
   const androidDrawer = android && narrow;
   const navigate = useNavigate();
-  const [params,setParams]=useSearchParams(), first=local?ID.GALLERY:ID.AI_PAINTING;
+  const [params,setParams]=useSearchParams();
   const requested= params.get('page');
   const referenceRequested = requested === ID.REFERENCE_GALLERY;
   const page = referenceRequested || requested === ID.LOCAL_GALLERY ? ID.GALLERY : requested === 'editor' ? ID.IMAGE_PROCESSING : requested;
@@ -50,7 +50,7 @@ export default function Workspace({ local, onLogin, android = false, appVersion,
   const startGuidePractice = useCallback(() => setActiveGuide((guide) => guide === 'suggestions' ? 'suggestionPractice' : `practice:${guide}`), []);
   const [guideEnded, setGuideEnded] = useState(false);
   const closeReleaseGuide = useCallback(() => { setActiveGuide(null); setGuideEnded(true); }, []);
-  const active=pages.some(([id])=>id===page&&(!local||id!==ID.AI_PAINTING||guideSource))?page:first;
+  const active=pages.some(([id])=>id===page)?page:ID.AI_PAINTING;
   const requestedSource = referenceRequested || params.get('source') === 'references' ? 'references' : 'outputs';
   const [gallerySource, setGallerySource] = useState(requestedSource);
   const [galleryBusy, setGalleryBusy] = useState(false);
@@ -102,24 +102,41 @@ export default function Workspace({ local, onLogin, android = false, appVersion,
   }, [active]);
   const returnFromGuide = guideSource && !activeGuide ? () => select(guideSource) : undefined;
   useEffect(() => {
-    if (!local && sharedImage && active !== ID.AI_PAINTING) select(ID.AI_PAINTING);
-  }, [local, sharedImage, active, select]);
+    if (sharedImage && active !== ID.AI_PAINTING) select(ID.AI_PAINTING);
+  }, [sharedImage, active, select]);
   useEffect(()=>{setVisited(list=>list.includes(active)?list:[...list,active]);},[active]);
-  useEffect(()=>{if(!local)api.getSession().then(s=>{if(!s.authenticated)onLogin();else {setAccount(s.account_snapshot);api.getAccount().then(r=>setAccount(r.account_snapshot)).catch(e=>{if(e.status===401)onLogin()})}}).catch(e=>setError(e.message));},[local]); // window hand-off happens once
+  useEffect(() => {
+    let active = true;
+    async function restoreAccount() {
+      const session = await api.getSession();
+      if (!active || !session.authenticated) return;
+      setAccount(session.account_snapshot);
+      try {
+        const result = await api.getAccount();
+        if (active) setAccount(result.account_snapshot);
+      } catch (failure) {
+        if (active && failure.status === 401) setAccount(null);
+      }
+    }
+    const sessionEnded = () => { setAccount(null); setAccountOpen(false); };
+    window.addEventListener('novelai:session-ended', sessionEnded);
+    void restoreAccount().catch(failure => { if (active) setError(failure.message); });
+    return () => { active = false; window.removeEventListener('novelai:session-ended', sessionEnded); };
+  }, []);
   const bridge=useMemo(()=>({share(items,reader){setGenerated(items);comic.current=reader},open(request){setIncoming(request);select(ID.IMAGE_PROCESSING)}}),[select]);
   useEffect(()=>{
     const goto=e=>{if(e.detail?.pageId===ID.SETTINGS){
       setParams({page:ID.SETTINGS,section:e.detail.section});
     }else if(e.detail===ID.AI_PAINTING&&sessionStorage.getItem('novelai:pending-image-processing')){
       try{setIncoming(JSON.parse(sessionStorage.getItem('novelai:pending-image-processing')));sessionStorage.removeItem('novelai:pending-image-processing');select(ID.IMAGE_PROCESSING)}catch(err){setError(err.message)}
-    }else if(!local||e.detail!==ID.AI_PAINTING)select(e.detail)};
+    }else select(e.detail)};
     // 与服务版一致：打开过绘画工作区就确认离开，生成中和未保存的画布也需要保护。
     const warn=e=>{if(dirty||visited.includes(ID.AI_PAINTING)||generated.length>0)e.preventDefault()};
     const hot=e=>{if(e.ctrlKey&&e.key===','){e.preventDefault();select(ID.SETTINGS)}};
     window.addEventListener('novelai:open-page',goto);window.addEventListener('beforeunload',warn);window.addEventListener('keydown',hot);
     return ()=>{window.removeEventListener('novelai:open-page',goto);window.removeEventListener('beforeunload',warn);window.removeEventListener('keydown',hot)};
-  },[select,generated.length,dirty,local,visited,android,setParams]);
-  const nav=pages.filter(([id])=>!local||id!==ID.AI_PAINTING).map(([id,labelKey,Icon])=>({id,labelKey,title:t(labelKey),Icon,icon:<Icon/>,color:readPageColor(localStorage,id)}));
+  },[select,generated.length,dirty,visited,android,setParams]);
+  const nav=pages.map(([id,labelKey,Icon])=>({id,labelKey,title:t(labelKey),Icon,icon:<Icon/>,color:readPageColor(localStorage,id)}));
   const action=(label,click,icon,current)=><Tooltip title={label}><IconButton size="small" aria-label={label} aria-current={current?'page':undefined} onClick={click}>{icon}</IconButton></Tooltip>;
   const modes=(selected,onChange)=>paintHost&&createPortal(<PaintingModeNavigation selected={selected} expanded={androidDrawer || expandedRail} onChange={(modeId)=>{
     onChange(modeId);
@@ -128,20 +145,17 @@ export default function Workspace({ local, onLogin, android = false, appVersion,
   const closeSettings = async () => {
     if (!dirty || await window.novelaiDialog.confirm(t('main.unsavedWarning'))) setParams(settingsReturn.current);
   };
-  const openOnline = async () => {
+  const openAccount = async () => {
     try {
-      if (!await confirmWorkspaceLeave(t('main.unsavedWarning'))) return;
-      const session = await api.getSession();
-      if (session.authenticated) navigate('/main');
-      else onLogin();
-    } catch (failure) {
-      setError(failure.message);
-    }
+      if (account && !(await api.getAccountRecovery()).active) setAccountOpen(true);
+      else if (await confirmWorkspaceLeave(t('main.unsavedWarning'))) onLogin();
+    } catch (failure) { setError(failure.message); }
   };
+  const accountLabel = t(account ? 'main.accountInfo' : 'login.login');
   const logout = async () => {
     if (loggingOut) return;
     setLoggingOut(true);
-    try { await api.logout(); onLogin(); }
+    try { await api.logout(); setLogoutOpen(false); }
     catch (failure) { setError(failure.data?.message || t('main.local.logoutFailed')); setLogoutOpen(false); }
     finally { setLoggingOut(false); }
   };
@@ -152,9 +166,9 @@ export default function Workspace({ local, onLogin, android = false, appVersion,
       <Painting active={on && !drawingTopic} androidLayout={android}
       tutorialTopic={activeGuide} releaseGuideActive={activeGuide === 'notebook'} suggestionPractice={activeGuide === 'suggestionPractice'}
       promptExerciseTopic={promptExerciseTopic} promptExerciseActive={Boolean(practiceTopic && !drawingTopic)}
-      onExitSuggestionPractice={closeReleaseGuide} onBack={returnFromGuide} backLabel={t('tutorials.returnToTutorial')} offlinePractice={local}
-      userId={account?.information?.email||''} accountSnapshot={account} workContext={work} onWorkContextChange={setWork} renderModeTools={modes} desktopEditor={bridge}
-      sharedImage={local ? null : sharedImage} onSharedImageHandled={onSharedImageHandled}/></Box>{drawingTopic && <DrawingPractice key={drawingTopic} topic={drawingTopic} onClose={closeReleaseGuide} />}</>;
+      onExitSuggestionPractice={closeReleaseGuide} onBack={returnFromGuide} backLabel={t('tutorials.returnToTutorial')}
+      userId={account ? (account.information?.email || '') : 'local-guest'} accountSnapshot={account} workContext={work} onWorkContextChange={setWork} renderModeTools={modes} desktopEditor={bridge}
+      sharedImage={sharedImage} onSharedImageHandled={onSharedImageHandled}/></Box>{drawingTopic && <DrawingPractice key={drawingTopic} topic={drawingTopic} onClose={closeReleaseGuide} />}</>;
     if(id===ID.GALLERY)return <Gallery androidLayout={android} source={gallerySource} onBusyChange={setGalleryBusy} onSourceChange={source=>setParams({page:ID.GALLERY,source})} workContext={work} onWorkContextChange={setWork}/>;
     if(id===ID.IMAGE_PROCESSING)return <Editor active={on} generatedItems={generated} getCurrentComicPage={()=>comic.current?.()}
       galleryRequest={sharedImageRequest || incoming} onGalleryRequestHandled={sharedImageRequest ? onSharedImageRequestHandled : () => setIncoming(null)}/>;
@@ -173,34 +187,22 @@ export default function Workspace({ local, onLogin, android = false, appVersion,
     onClick={()=>androidDrawer ? setDrawerOpen(v=>!v) : navigation.saveDesktopDrawerWidth(rail ? 0 : 64)}>
     <PanelLeft size={18} strokeWidth={1.7}>{!android && !rail&&<path d="M5 3h4v18H5a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2Z" fill="currentColor" stroke="none"/>}</PanelLeft>
   </IconButton></Tooltip>;
-  const localTitle = locale === 'zh-CN' ? '本机工具' : 'Local workspace';
   const sidebarWidth = androidDrawer ? 'min(320px, calc(100vw - 32px))' : navigation.desktopDrawerWidth;
-  const localTabs = [
-    [ID.LOCAL_GALLERY, 'gallery.outputsTitle'], [ID.REFERENCE_GALLERY, 'gallery.referencesTitle'],
-    [ID.IMAGE_TAGGING, 'pages.imageTagging'], [ID.LOCAL_UPSCALING, 'pages.localUpscaling'],
-    [ID.IMAGE_PROCESSING, 'painting.workspace.tabs.imageProcessing'], [ID.SETTINGS, 'pages.settings'],
-  ];
-  return <>{android ? <TitleBar leading={local ? undefined : leading} title={local ? localTitle : undefined}
+  return <>{android ? <TitleBar leading={leading}
     actions={[
-      ...(!local ? [{ label: t('main.accountInfo'), icon: <AccountCircle fontSize="small"/>, onClick: () => setAccountOpen(true) }] : []),
+      { label: accountLabel, icon: <AccountCircle fontSize="small"/>, onClick: openAccount },
       { label: t('pages.settings'), icon: <Settings fontSize="small"/>, selected: active === ID.SETTINGS,
         onClick: () => active === ID.SETTINGS ? closeSettings() : select(ID.SETTINGS) },
-      local ? { label: locale === 'zh-CN' ? '账号与在线功能' : 'Account & online workspace', icon: <PersonOutline fontSize="small"/>, onClick: openOnline }
-        : { label: t('main.logout'), icon: <Logout fontSize="small"/>, onClick: () => setLogoutOpen(true) },
+      ...(account ? [{ label: t('main.logout'), icon: <Logout fontSize="small"/>, onClick: () => setLogoutOpen(true) }] : []),
     ]}/> : <TitleBar leading={leading}>
     <LanguageSwitcher compact/>{action(t(mode==='light'?'main.themeToDark':'main.themeToLight'),toggleTheme,mode==='light'?<Brightness4/>:<Brightness7/>)}
     {action(t('pages.settings'),()=>select(ID.SETTINGS),<Settings/>,active===ID.SETTINGS)}
-    {action(t(local?'login.login':'main.accountInfo'),local?async()=>{if(await confirmWorkspaceLeave(t('main.unsavedWarning')))onLogin()}:()=>setAccountOpen(true),<AccountCircle/>)}
+    {action(accountLabel,openAccount,<AccountCircle/>)}
     </TitleBar>}
     {error&&<Alert severity="error" onClose={()=>setError('')}>{error}</Alert>}
-    {android && local && <Tabs variant="scrollable" scrollButtons="auto" aria-label={localTitle}
-      value={active === ID.GALLERY ? (gallerySource === 'outputs' ? ID.LOCAL_GALLERY : ID.REFERENCE_GALLERY) : active}
-      onChange={(_, id) => select(id)} sx={{ borderBottom: 1, borderColor: 'divider', bgcolor: 'background.paper', flexShrink: 0 }}>
-      {localTabs.map(([id, key]) => <Tab key={id} value={id} label={t(key)} disabled={galleryBusy && [ID.LOCAL_GALLERY, ID.REFERENCE_GALLERY].includes(id)} />)}
-    </Tabs>}
     <Box sx={{flex:1,minHeight:0,display:'flex',overflow:android?'hidden':undefined}}>
-    {!androidDrawer && (!android || !local) && <NavigationResizeHandle {...navigation} />}
-    {android ? !local && <Drawer variant={androidDrawer ? 'temporary' : 'permanent'} open={androidDrawer ? drawerOpen : rail}
+    {!androidDrawer && <NavigationResizeHandle {...navigation} />}
+    {android ? <Drawer variant={androidDrawer ? 'temporary' : 'permanent'} open={androidDrawer ? drawerOpen : rail}
       onClose={()=>setDrawerOpen(false)} ModalProps={{ keepMounted: true }}
       slotProps={{ paper: { id: 'main-navigation', component: 'nav', 'aria-label': t('main.navigation') } }}
       sx={{ width: androidDrawer ? sidebarWidth : navigation.desktopDrawerWidth, flexShrink: 0, '& .MuiDrawer-paper': {
@@ -246,7 +248,7 @@ export default function Workspace({ local, onLogin, android = false, appVersion,
       </Box>
     </Box>
     {accountOpen&&<Suspense fallback={null}><Account androidLayout={android} open onClose={()=>setAccountOpen(false)} accountSnapshot={account} onAccountSnapshot={setAccount}
-      onLogout={async()=>{if(await confirmWorkspaceLeave(t('main.unsavedWarning'))){await api.logout();onLogin()}}}/></Suspense>}
+      onLogout={async()=>{if(await confirmWorkspaceLeave(t('main.unsavedWarning')))await logout()}}/></Suspense>}
     {android && <Dialog open={logoutOpen} onClose={loggingOut ? undefined : () => setLogoutOpen(false)} fullWidth maxWidth="xs">
       <DialogTitle>{t('main.logout')}</DialogTitle>
       <DialogContent>{t('main.unsavedWarning')}</DialogContent>

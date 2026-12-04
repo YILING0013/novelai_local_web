@@ -319,7 +319,7 @@ const getResponsiveGenerateButtonContent = ({
 // 使用GenerationContext包装的AIPaintingPage内部组件
 const ImageProcessingWorkspace = dynamic(() => import('./ImageProcessing/ImageProcessingWorkspace'), { ssr: false });
 
-const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideActive = false, suggestionPractice = false, promptExerciseTopic, promptExerciseActive = false, onExitSuggestionPractice, onBack, backLabel, tutorialTopic, offlinePractice = false, active = true, workContext, onWorkContextChange, renderModeTools, desktopEditor, androidLayout = false, sharedImage, onSharedImageHandled }) => {
+const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideActive = false, suggestionPractice = false, promptExerciseTopic, promptExerciseActive = false, onExitSuggestionPractice, onBack, backLabel, tutorialTopic, active = true, workContext, onWorkContextChange, renderModeTools, desktopEditor, androidLayout = false, sharedImage, onSharedImageHandled }) => {
   const { t, formatNumber, formatDate, locale } = useI18n();
   const [savedPreviewSettings, setPreviewSettings] = useState(null);
   const previewSettings = savedPreviewSettings ?? defaultImagePreviewSettings;
@@ -661,7 +661,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
   // 移动端抽屉状态
   const [mobileDrawerOpen, setMobileDrawerOpen] = useState(false);
   const practicingPrompt = suggestionPractice || promptExerciseActive;
-  const tutorialPromptActive = offlinePractice || practicingPrompt || Boolean(promptExerciseTopic);
+  const tutorialPromptActive = practicingPrompt || Boolean(promptExerciseTopic);
   useEffect(() => {
     if (isMobile && practicingPrompt) setMobileDrawerOpen(true);
   }, [isMobile, practicingPrompt]);
@@ -949,6 +949,9 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
         color: 'error', icon: <CancelIcon />, disabled: false, cost: null,
       };
     }
+    if (!liveAccountSnapshot && !tutorialPromptActive) return {
+      text: t('main.signInToGenerate'), action: () => {}, color: 'primary', disabled: true, cost: null,
+    };
     const isInpaintMode = leftPanelMode === 'inpaint';
     const isV4 = isV4Model(generationParams.model);
     const hasImageReference = referenceCounts.active > 0;
@@ -1670,6 +1673,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
   // 源图和参数在打开弹窗时固定，切换历史图或修改侧栏不会悄悄改变本次增强。
   const handleImageTool = async (tool, settings = null) => {
     if (tutorialPromptActive) return;
+    if (!liveAccountSnapshot) return showNotification(t('main.signInToGenerate'), 'info');
     if (imageToolBusyRef.current || comicFlightRef.current || comicAIFlightRef.current || isGenerating || batchStatus.active || inpaintPreviewBatch.active) return;
     imageToolBusyRef.current = true;
     setImageToolBusy(true);
@@ -1936,6 +1940,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
   // 图像生成请求
   const handleGenerate = async (allComicPanels = false) => {
     if (tutorialPromptActive) return;
+    if (!liveAccountSnapshot) return showNotification(t('main.signInToGenerate'), 'info');
     if (imageToolBusyRef.current || comicFlightRef.current || comicSequenceRef.current || comicAIFlightRef.current || isGenerating) return;
     let requestedModel = generationParams.model;
     const comicPage = leftPanelMode === 'comic' ? comicWorkspaceRef.current?.getCurrentPage() : null;
@@ -2693,7 +2698,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
   const comicGenerationAction = {
     ...getGenerateButtonState(),
     loading: comicSequenceRunning || comicGenerationBusy || comicAIBusy || isGenerating,
-    sequenceDisabled: tutorialPromptActive || !parameterEditorNode || versionLoading
+    sequenceDisabled: !liveAccountSnapshot || tutorialPromptActive || !parameterEditorNode || versionLoading
       || imageToolBusy || comicGenerationBusy || isGenerating || batchStatus.active,
   };
 
@@ -3782,7 +3787,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
 };
 
 // 包装了Context Provider的根组件
-const AIPaintingPage = ({ userId, accountSnapshot = null, releaseGuideActive = false, suggestionPractice = false, promptExerciseTopic, promptExerciseActive = false, onExitSuggestionPractice, onBack, backLabel, tutorialTopic, offlinePractice = false, active = true, workContext, onWorkContextChange, renderModeTools, desktopEditor, androidLayout, sharedImage, onSharedImageHandled }) => {
+const AIPaintingPage = ({ userId, accountSnapshot = null, releaseGuideActive = false, suggestionPractice = false, promptExerciseTopic, promptExerciseActive = false, onExitSuggestionPractice, onBack, backLabel, tutorialTopic, active = true, workContext, onWorkContextChange, renderModeTools, desktopEditor, androidLayout, sharedImage, onSharedImageHandled }) => {
   const [directory, setDirectory] = useState(() => localStorage.getItem('outputDirectory') || '');
   useEffect(() => {
     const changed = event => setDirectory(event.detail?.outputDirectory || '');
@@ -3791,7 +3796,7 @@ const AIPaintingPage = ({ userId, accountSnapshot = null, releaseGuideActive = f
   }, []);
   return (
     <GenerationProvider key={JSON.stringify([userId, directory])} owner={userId} directory={directory}>
-      <AIPaintingPageContent releaseGuideActive={releaseGuideActive} suggestionPractice={suggestionPractice} promptExerciseTopic={promptExerciseTopic} promptExerciseActive={promptExerciseActive} onExitSuggestionPractice={onExitSuggestionPractice} onBack={onBack} backLabel={backLabel} tutorialTopic={tutorialTopic} offlinePractice={offlinePractice} userId={userId} accountSnapshot={accountSnapshot} active={active} workContext={workContext} onWorkContextChange={onWorkContextChange} renderModeTools={renderModeTools} desktopEditor={desktopEditor} androidLayout={androidLayout} sharedImage={sharedImage} onSharedImageHandled={onSharedImageHandled} />
+      <AIPaintingPageContent releaseGuideActive={releaseGuideActive} suggestionPractice={suggestionPractice} promptExerciseTopic={promptExerciseTopic} promptExerciseActive={promptExerciseActive} onExitSuggestionPractice={onExitSuggestionPractice} onBack={onBack} backLabel={backLabel} tutorialTopic={tutorialTopic} userId={userId} accountSnapshot={accountSnapshot} active={active} workContext={workContext} onWorkContextChange={onWorkContextChange} renderModeTools={renderModeTools} desktopEditor={desktopEditor} androidLayout={androidLayout} sharedImage={sharedImage} onSharedImageHandled={onSharedImageHandled} />
     </GenerationProvider>
   );
 };

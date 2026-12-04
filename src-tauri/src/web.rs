@@ -348,7 +348,13 @@ async fn serve_inner(site: Site, request: Request) -> Response {
                 | "/api/account/recovery/resolve"
         );
     let prior = cookie(hs, &site.prefix);
-    let caller = if login {
+    let open_workspace = method == "POST" && path == "/api/session";
+    let new_guest = open_workspace
+        && prior
+            .as_ref()
+            .and_then(|id| site.core.session(id))
+            .is_none();
+    let caller = if login || new_guest {
         format!("{}{}", site.prefix, id())
     } else {
         prior
@@ -365,6 +371,7 @@ async fn serve_inner(site: Site, request: Request) -> Response {
     }
     if write
         && !login
+        && !open_workspace
         && (sess.is_none()
             || hs.get("x-csrf-token").and_then(|x| x.to_str().ok())
                 != sess.as_ref().map(|s| s.csrf.as_str()))
@@ -430,7 +437,19 @@ async fn serve_inner(site: Site, request: Request) -> Response {
             _ => return fail(413, "Request is too large."),
         }
     };
-    let reply = site.core.dispatch(&caller, &method, &uri, b).await;
+    // 浏览器游客与桌面账号隔离，每个浏览器单独持有 Cookie 和写入用的 CSRF。
+    if new_guest {
+        let guest = Session {
+            token: String::new(),
+            csrf: id(),
+            snapshot: V::Null,
+        };
+        if let Err(e) = site.core.persist(&caller, Some(guest)) {
+            return fail(e.0, &e.2);
+        }
+    }
+    let dispatch_method = if open_workspace { "GET" } else { &method };
+    let reply = site.core.dispatch(&caller, dispatch_method, &uri, b).await;
     let ok = reply.status < 300;
     if !site.active.load(Ordering::Acquire) {
         site.core.persist(&caller, None).ok();
@@ -453,7 +472,7 @@ async fn serve_inner(site: Site, request: Request) -> Response {
         res.headers_mut()
             .insert(header::VARY, "Origin".parse().unwrap());
     }
-    if ok && login {
+    if ok && (login || new_guest) {
         if let Some(p) = prior {
             site.core.persist(&p, None).ok();
         }

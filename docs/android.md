@@ -1,6 +1,6 @@
 # NovelAI Local Android
 
-安装、登录、本机工具、更新和数据导出见 [README](../README.md#android-本地版)。Android 包名为 `cc.idlecloud.nai.local`。
+安装、可选登录、工作区工具、更新和数据导出见 [README](../README.md#android-本地版)。Android 包名为 `cc.idlecloud.nai.local`。
 
 ## 从源码构建
 

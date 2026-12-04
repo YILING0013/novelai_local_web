@@ -10,7 +10,7 @@
   <a href="https://yihan.art">在线网站</a> ·
   <a href="https://github.com/YILING0013/novelai_local_web/releases/latest">下载 Windows 安装包</a> ·
   <a href="https://github.com/YILING0013/novelai_local_web/releases/latest/download/NovelAI-Local-Web.zip">下载本地 Web 包</a> ·
-  <a href="https://github.com/YILING0013/novelai_local_web/releases/tag/android-v0.1.10">下载 Android APK</a> ·
+  <a href="https://github.com/YILING0013/novelai_local_web/releases/tag/android-v0.1.11">下载 Android APK</a> ·
   <a href="#工作区与功能">界面与功能</a> ·
   <a href="#从源码运行与开发">源码运行</a>
 </p>
@@ -28,24 +28,24 @@ NovelAI Local 是采用 AGPL-3.0 的非官方社区项目，与 NovelAI / Anlata
 ### Windows 桌面版
 
 1. 从 [Windows 发布页](https://github.com/YILING0013/novelai_local_web/releases/latest) 下载 x64 安装包，安装后从开始菜单打开 **NovelAI Local**。系统缺少 WebView2 时，安装程序会引导安装。日常使用无需 Python、Node.js 或 Redis。
-2. 用官方 **Persistent Token** 或**邮箱密码**登录。若官方要求额外验证码，可改用 Persistent Token。也可在登录窗标题栏打开**本机工具**，直接使用画廊、图像处理、提示词反推和本地放大。
+2. 在登录页右下角选择**暂不登录，直接进入**，即可导入本地图片、制作漫画分镜、编辑并导出作品。需要在线生成时，可使用官方 **Persistent Token** 或**邮箱密码**登录。
 3. 左侧导航切换工作区，标题栏打开语言、主题、账户和设置。账户页可查看订阅、固定与购买 Anlas，以及账号可用的 V5 额度。**设置 → 桌面应用**可手动检查并安装签名更新，更新前保存正在编辑的项目。
 
-桌面版默认不开 HTTP 端口。需要浏览器访问时，在 **设置 → 桌面应用**打开 Web 访问，电脑可使用 `http://127.0.0.1:5000`。需要手机浏览器访问时，再开启局域网并打开设置显示的地址。浏览器单独登录，与桌面端共享电脑上的图库、作品和模型。电脑退出应用或关闭 Web 访问后，浏览器会断开。局域网访问使用 HTTP，适用于可信的私人网络。 [桌面版详细说明](docs/desktop.md)
+桌面版默认不开 HTTP 端口。需要浏览器访问时，在 **设置 → 桌面应用**打开 Web 访问，电脑可使用 `http://127.0.0.1:5000`。需要手机浏览器访问时，再开启局域网并打开设置显示的地址。浏览器可直接使用电脑上的图库、作品和模型。要在线生成，需在该浏览器单独登录。电脑退出应用或关闭 Web 访问后，浏览器会断开。局域网访问使用 HTTP，适用于可信的私人网络。 [桌面版详细说明](docs/desktop.md)
 
 ![Windows 桌面应用中的 Web 访问和应用更新设置](./docs/screenshots/desktop-settings.webp)
 
 ### Android 本地版
 
-1. 从 [Android 发布页](https://github.com/YILING0013/novelai_local_web/releases/tag/android-v0.1.10) 下载签名 APK，打开文件并按 Android 提示安装。应用名为 **NovelAI Local**，可与 NovelAI Mobile 并装。由旧调试签名版迁移时，先导出重要图片、笔记和项目，再安装正式版。
-2. 在手机上直接用 NovelAI 官方账户登录。离线时可从登录页打开**本机工具**，浏览本机图库、编辑图片或使用已下载的模型。在线生成、官方标签补充、机器翻译和模型下载需要网络。
+1. 从 [Android 发布页](https://github.com/YILING0013/novelai_local_web/releases/tag/android-v0.1.11) 下载签名 APK，打开文件并按 Android 提示安装。应用名为 **NovelAI Local**，可与 NovelAI Mobile 并装。由旧调试签名版迁移时，先导出重要图片、笔记和项目，再安装正式版。
+2. 在登录页右下角选择**暂不登录，直接进入**，即可用手机上的图片制作分镜、浏览图库、编辑图片或使用已下载的模型。需要在线生成时，从顶部菜单登录 NovelAI 官方账户。在线生成、官方标签补充、机器翻译和模型下载需要网络。
 3. 左上角侧栏切换绘画、局部重绘、漫画、图像处理和画廊；画布底部打开生成参数及常用工具，顶部更多菜单打开账户和设置。点按生成栏的订阅或点数入口可查看 Anlas 明细。
 4. 在右上角的**应用更新**手动检查新版。正式版支持应用内下载并交由 Android 确认安装。应用会校验安装包摘要、包名和签名。连续生成期间保持应用运行，系统结束应用后可在画廊查看已保存的图片。
 
 Android 独立安装版直接使用手机的存储和 CPU。画廊、模型和编辑数据保存在应用私有空间。通过系统文件选择器导出图片、笔记、漫画与元数据副本，批量元数据副本以 ZIP 导出。卸载会移除应用私有数据，换机或卸载前请先导出要保留的内容。 [Android 详细说明](docs/android.md)
 
 <p align="center">
-  <img src="./docs/screenshots/android-login.webp" alt="Android 登录页与本机工具入口" width="230">
+  <img src="./docs/screenshots/android-login.webp" alt="Android 登录页（旧版截图）" width="230">
   <img src="./docs/screenshots/android-painting.webp" alt="Android 绘画工作区和底部工具栏" width="230">
   <img src="./docs/screenshots/android-sidebar.webp" alt="Android 创作工作区侧栏" width="230">
 </p>
@@ -130,12 +130,12 @@ cd novelai_local_web
 .\start.bat
 ```
 
-`setup.bat` 安装依赖并生成 `next_nai_web/out`，`start.bat` 启动服务后打开 <http://127.0.0.1:5000/login>。更新源码时，先关闭旧服务，再运行 `setup.bat` 和 `start.bat`。自动化测试与发布扫描见 [贡献指南](CONTRIBUTING.md)。
+`setup.bat` 安装依赖并生成 `next_nai_web/out`，`start.bat` 启动服务后打开 <http://127.0.0.1:5000/login>。在登录页右下角选择**暂不登录，直接进入**即可使用本地工具。更新源码时，先关闭旧服务，再运行 `setup.bat` 和 `start.bat`。自动化测试与发布扫描见 [贡献指南](CONTRIBUTING.md)。
 
 <details>
 <summary><strong>源码 Web 版的局域网和配置</strong></summary>
 
-同一 Wi-Fi 下的手机可访问电脑运行的 Web 工作区。关闭旧服务，运行 `start-lan.bat`，再用手机浏览器打开窗口显示的电脑局域网地址。手机须单独登录。浏览目录、自动保存和元数据另存均使用电脑磁盘，浏览器手动下载则保存到当前设备。页面打不开时，检查电脑是否仍在运行服务、Windows 专用网络防火墙和路由器客户端隔离设置。HTTP 局域网入口适用于可信的私人网络。
+同一 Wi-Fi 下的手机可访问电脑运行的 Web 工作区。关闭旧服务，运行 `start-lan.bat`，再用手机浏览器打开窗口显示的电脑局域网地址。同一局域网内能访问该地址的设备均可打开、修改电脑上的本地作品；在线生成须在各自浏览器登录。浏览目录、自动保存和元数据另存均使用电脑磁盘，浏览器手动下载则保存到当前设备。页面打不开时，检查电脑是否仍在运行服务、Windows 专用网络防火墙和路由器客户端隔离设置。HTTP 局域网入口适用于可信的私人网络。
 
 要修改端口、允许局域网、指定数据目录或调整上游超时，可复制 `nai_flask/config.example.json` 为 `nai_flask/config.local.json`。默认端口 `5000`、`allow_lan` 为 `false`、`data_dir` 为 `data`、`upstream_timeout_seconds` 为 `120`。修改后重启服务。相对数据路径以 `nai_flask` 为基准。
 

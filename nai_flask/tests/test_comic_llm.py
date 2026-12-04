@@ -49,10 +49,10 @@ def block_network(monkeypatch):
     monkeypatch.setattr(httpx2.Client, "send", blocked)
 
 
-@pytest.mark.parametrize("provider", ["openai", "claude", "gemini", "deepseek"])
-def test_three_stages_use_real_sdk_custom_address_and_preserve_plan(client, fake_client, monkeypatch, provider):
+@pytest.mark.parametrize(("provider", "guest"), [("openai", True), ("openai", False), ("claude", False), ("gemini", False), ("deepseek", False)])
+def test_three_stages_use_real_sdk_custom_address_and_preserve_plan(client, fake_client, monkeypatch, provider, guest):
     settings = settings_for(provider, storyModel="writer", extractModel="extractor", formatModel="director")
-    csrf = login(client)
+    csrf = client.post("/api/session", headers={"Origin": ORIGIN}).get_json()["csrf_token"] if guest else login(client)
     headers = {"Origin": ORIGIN, "X-CSRF-Token": csrf}
     saved = client.put("/api/comic/llm-settings", json={"settings": settings, "apiKey": "test-custom-key"}, headers=headers)
     assert saved.status_code == 200

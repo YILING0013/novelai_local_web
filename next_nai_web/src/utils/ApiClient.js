@@ -19,6 +19,9 @@ function createApiError(response, data) {
 class ApiClient {
   constructor() {
     this.csrfToken = '';
+    this.authenticated = null;
+    this.webWorkspace = false;
+    this.openingWorkspace = null;
   }
 
   readCsrfToken() {
@@ -38,8 +41,11 @@ class ApiClient {
     }
   }
 
-  async request(path, options = {}) {
+  async request(path, options = {}, retryWorkspace = true) {
     const method = String(options.method || 'GET').toUpperCase();
+    if (this.authenticated === false && (path.startsWith('/images/') || path === '/image-tools/estimate')) {
+      throw createApiError({ status: 401 }, { code: 'AUTH_REQUIRED', message: 'Sign in to NovelAI to generate.' });
+    }
     const headers = new Headers(options.headers || {});
     const hasBody = options.body !== undefined;
     if (hasBody && !(options.body instanceof FormData)) {
@@ -74,7 +80,29 @@ class ApiClient {
       ? await response.json()
       : await response.text();
 
-    if (!response.ok) throw createApiError(response, data);
+    if (!response.ok) {
+      const error = createApiError(response, data);
+      const localTool = path.startsWith('/local/') || path.startsWith('/suggest-tags?')
+        || path === '/translate-tags' || path === '/comic/llm-settings';
+      // 浏览器休眠或另一标签页退出后，本地操作可重新取得会话；只有后端在执行前拒绝的请求才重试。
+      if (retryWorkspace && this.webWorkspace && localTool
+        && (error.code === 'CSRF_INVALID' || response.status === 401)) {
+        await this.openWorkspace();
+        return this.request(path, options, false);
+      }
+      if (response.status === 401 && (path.startsWith('/images/') || path === '/account')
+        && this.authenticated === true) {
+        this.authenticated = false;
+        if (typeof window !== 'undefined') window.dispatchEvent(new Event('novelai:session-ended'));
+      }
+      throw error;
+    }
+    if (typeof data?.authenticated === 'boolean') {
+      if (this.authenticated === true && !data.authenticated && typeof window !== 'undefined') {
+        window.dispatchEvent(new Event('novelai:session-ended'));
+      }
+      this.authenticated = data.authenticated;
+    }
     if (typeof window !== 'undefined' && Array.isArray(data?.images)) {
       if (data.images.some((image) => image.save_error)) window.dispatchEvent(new Event('novelai:image-save-failed'));
       if (data.images.some((image) => image.saved_file)) window.dispatchEvent(new Event('novelai:gallery-updated'));
@@ -82,9 +110,19 @@ class ApiClient {
     return data;
   }
 
+  /** 为 Web 工作区取得独立的 Cookie 和 CSRF；同时打开的工具复用同一次请求。 */
+  async openWorkspace() {
+    this.webWorkspace = true;
+    this.openingWorkspace ??= this.request('/session', { method: 'POST' }).then(session => {
+      this.setCsrfToken(session.csrf_token);
+      return session;
+    }).finally(() => { this.openingWorkspace = null; });
+    return this.openingWorkspace;
+  }
+
   async getSession() {
     const data = await this.request('/session');
-    if (data.csrf_token) this.setCsrfToken(data.csrf_token);
+    this.setCsrfToken(data.csrf_token);
     return data;
   }
 

@@ -263,19 +263,21 @@ pub fn run() {
             )
             .map_err(|e| std::io::Error::other(e.2))?;
             let _ = core.app.set(app.handle().clone());
+            let (window, route) = if core
+                .session(service::APP_CALLER)
+                .is_some_and(|s| !s.token.is_empty())
+            {
+                ("main", "/main")
+            } else {
+                ("auth", "/login")
+            };
             app.manage(web::Web::new(core.clone()));
             app.manage(core);
             app.manage(desktop_windows::DesktopWindowState::default());
             let handle = app.handle().clone();
             tauri::async_runtime::spawn(async move { handle.state::<web::Web>().restore().await });
-            let offline = std::env::args().skip(1).any(|v| v == "--local-tools");
-            desktop_windows::create_app_window(
-                app.handle(),
-                if offline { "main" } else { "auth" },
-                if offline { "/local" } else { "/login" },
-                false,
-            )
-            .map_err(std::io::Error::other)?;
+            desktop_windows::create_app_window(app.handle(), window, route, false)
+                .map_err(std::io::Error::other)?;
             Ok(())
         })
         .invoke_handler(|invoke: tauri::ipc::Invoke<tauri::Wry>| {

@@ -32,6 +32,7 @@ const messages = {
     "loadMore": "Load more"
   },
   "login": {
+    "continueWithoutLogin": "Continue without signing in",
     "invalidCredentials": "Login failed. Check your account and password.",
     "logoAlt": "NovelAI Local logo",
     "tagline1": "Draw your dreams with AI",
@@ -59,6 +60,7 @@ const messages = {
     "languageAria": "Choose interface language"
   },
   "main": {
+    "signInToGenerate": "Sign in to generate",
     "resizeSidebar": "Resize navigation sidebar",
 
     "navigation": "Main navigation",

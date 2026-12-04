@@ -182,7 +182,7 @@ fn decode(text: &str) -> Res<V> {
 async fn complete(
     c: &Core,
     owner: &str,
-    sess: &Session,
+    sess: Option<&Session>,
     p: &V,
     m: &str,
     system: &str,
@@ -195,6 +195,13 @@ async fn complete(
     let messages = json!([{"role":"system","content":system},{"role":"user","content":message}]);
     let max = st["maxTokens"].as_u64().unwrap_or(8192).clamp(32, 65536);
     if prot == "novelai" {
+        let sess = sess.ok_or_else(|| {
+            Fault(
+                401,
+                "AUTH_REQUIRED".into(),
+                "Sign in to NovelAI to generate.".into(),
+            )
+        })?;
         let body = json!({"model":m,"messages":messages,"max_tokens":if schema.is_some(){4096}else{2048},"temperature":if schema.is_some(){0.45}else{0.8},"enable_thinking":false,"stream":true});
         let (raw, _) = official::request(
             c,
@@ -335,9 +342,28 @@ pub async fn route(
         ("llm-settings", "PUT") => return save(c, owner, b),
         _ => {}
     }
-    let sess = sess.ok_or_else(|| Fault(401, "AUTH_REQUIRED".into(), "Sign in first.".into()))?;
     let p = select(&cfg, b["providerId"].as_str())?;
     let st = &p["settings"];
+    if st["provider"] == "novelai" {
+        if sess.is_none() {
+            return Err(Fault(
+                401,
+                "AUTH_REQUIRED".into(),
+                "Sign in to NovelAI to generate.".into(),
+            ));
+        }
+        if crate::account::status(c)?["active"] == true {
+            return Err(Fault(
+                409,
+                "ACCOUNT_RECOVERY_REQUIRED".into(),
+                "Resolve the pending credential change first.".into(),
+            ));
+        }
+    }
+    let opus = sess.is_some_and(|s| {
+        s.snapshot["subscription"]["active"] == true
+            && s.snapshot["subscription"]["tier"].as_i64().unwrap_or(0) >= 3
+    });
     let pick = |key: &str, default: &str| {
         st[key]
             .as_str()
@@ -363,8 +389,6 @@ pub async fn route(
         {
             return Err(Fault::bad("Invalid comic planning step."));
         }
-        let opus = sess.snapshot["subscription"]["active"] == true
-            && sess.snapshot["subscription"]["tier"].as_i64().unwrap_or(0) >= 3;
         let default = if st["provider"] != "novelai" {
             ""
         } else if stage == "storyModel" && opus {
@@ -413,8 +437,6 @@ pub async fn route(
     {
         return Err(Fault::bad("Invalid comic section dimensions."));
     }
-    let opus = sess.snapshot["subscription"]["tier"].as_i64().unwrap_or(0) >= 3
-        && sess.snapshot["subscription"]["active"] == true;
     let story = pick(
         "storyModel",
         b["model"]

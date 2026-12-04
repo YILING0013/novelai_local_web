@@ -20,6 +20,7 @@ const THEME_STORAGE_KEYS = new Set([
 ]);
 
 const AppThemeContext = createContext(null);
+const PRIMARY_TEXT_COLORS = { light: '#272B32', dark: '#D4D7DE' };
 
 /**
  * 从本地存储读取完整主题设置。
@@ -154,11 +155,14 @@ export function AppThemeProvider({ children }) {
       error: { main: settings.mode === 'light' ? '#B55455' : '#DB9292' },
       info: { main: settings.mode === 'light' ? '#58779A' : '#8EAAC8' },
       text: {
-        primary: settings.mode === 'light' ? '#272B32' : '#D4D7DE',
+        primary: PRIMARY_TEXT_COLORS[settings.mode],
         secondary: settings.mode === 'light' ? '#58616D' : '#A5ABB6',
       },
       divider: settings.mode === 'light' ? 'rgba(39,43,50,0.12)' : 'rgba(212,215,222,0.12)',
-      background: settings.backgroundColors[settings.mode],
+      background: {
+        ...settings.backgroundColors[settings.mode],
+        input: alpha(PRIMARY_TEXT_COLORS[settings.mode], 0.025),
+      },
     },
     components: {
       MuiCssBaseline: {
@@ -239,7 +243,7 @@ export function AppThemeProvider({ children }) {
       MuiOutlinedInput: {
         styleOverrides: {
           root: ({ theme }) => ({
-            backgroundColor: alpha(theme.palette.text.primary, 0.025),
+            backgroundColor: theme.palette.background.input,
             '&:hover .MuiOutlinedInput-notchedOutline': { borderColor: alpha(theme.palette.text.primary, 0.32) },
           }),
           notchedOutline: ({ theme }) => ({ borderColor: theme.palette.divider }),

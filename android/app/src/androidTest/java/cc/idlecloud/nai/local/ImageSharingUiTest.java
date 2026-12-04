@@ -139,30 +139,20 @@ public class ImageSharingUiTest {
             scenario.onActivity(activity -> activity.startActivity(send(context, invalid)));
             await(web, "[...document.querySelectorAll('.MuiSnackbar-root')].some(node=>/Could not read an image|无法读取分享中的图片/.test(node.textContent))");
             assertEquals("true", evaluate(web, "!document.querySelector('#image-import-title')"));
-            evaluate(web, "location.hash = '/local'");
-            await(web, "location.hash === '#/local' && document.querySelector('[role=tablist]')");
+            evaluate(web, "document.querySelector('#continue-without-login').click()");
+            await(web, "Boolean(document.querySelector('[data-testid=mobile-generation-toolbar]'))");
+            evaluate(web, "window.dispatchEvent(new CustomEvent('novelai:open-page',{detail:'gallery'}))");
+            await(web, "location.hash.includes('page=gallery') && document.querySelector('#main-navigation [aria-current=page]')");
             scenario.onActivity(activity -> activity.startActivity(send(context, uri)));
             await(web, "Boolean(document.querySelector('#image-import-title'))");
             String editorAction = "[...document.querySelectorAll('[data-image-purpose-actions] button:not(:disabled)')].find(button => /^(Image editor|图像处理)$/.test(button.textContent.trim()))";
             await(web, editorAction);
             evaluate(web, editorAction + ".click()");
-            await(web, "location.hash.includes('/local?page=image-processing') && !document.querySelector('#image-import-title')");
+            await(web, "location.hash.includes('page=image-processing') && !document.querySelector('#image-import-title')");
 
-            // 只替换账户查询，验证分享从其它标签转到绘画页并提供正常的参数导入。
-            evaluate(web, """
-                    (() => {
-                      const request = window.fetch;
-                      const snapshot = {subscription: {active: true, tier: 3}, anlas: {total: 500}, information: {}};
-                      window.fetch = (input, init) => {
-                        const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
-                        if (path === '/api/session') return Promise.resolve(Response.json({authenticated: true, account_snapshot: snapshot}));
-                        if (path === '/api/account') return Promise.resolve(Response.json({account_snapshot: snapshot}));
-                        return request(input, init);
-                      };
-                      location.hash = '/main?page=gallery';
-                    })()
-                    """);
-            await(web, "location.hash.includes('/main?page=gallery')");
+            // 未登录时，从图库接收分享也应回到绘画页并提供完整的图片用途。
+            evaluate(web, "window.dispatchEvent(new CustomEvent('novelai:open-page',{detail:'gallery'}))");
+            await(web, "location.hash.includes('page=gallery') && document.querySelector('#main-navigation [aria-current=page]')");
             scenario.onActivity(activity -> activity.startActivity(send(context, uri)));
             await(web, "location.hash.includes('page=ai-painting') && document.querySelector('[role=dialog] button.MuiButton-contained')");
         } finally {

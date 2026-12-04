@@ -65,6 +65,7 @@
 | POST | `/api/local/works/batch-delete` | works / service |
 | DELETE | `/api/session` | service / official |
 | GET | `/api/session` | service / official |
+| POST | `/api/session` | Web 浏览器工作区会话（Flask / web） |
 | POST | `/api/session/password` | service / official |
 | POST | `/api/session/persistent-token` | service / official |
 | GET | `/api/suggest-tags` | service / official |

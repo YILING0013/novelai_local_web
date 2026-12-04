@@ -32,6 +32,7 @@ const messages = {
     "loadMore": "加载更多"
   },
   "login": {
+    "continueWithoutLogin": "暂不登录，直接进入",
     "invalidCredentials": "登录失败，请检查账号或密码",
     "logoAlt": "NovelAI Local 标志",
     "tagline1": "用 AI 描绘你的梦想",
@@ -59,6 +60,7 @@ const messages = {
     "languageAria": "选择界面语言"
   },
   "main": {
+    "signInToGenerate": "登录后可在线生成",
     "resizeSidebar": "调整导航侧栏宽度",
 
     "navigation": "主导航",

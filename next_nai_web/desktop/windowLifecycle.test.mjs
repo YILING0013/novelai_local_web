@@ -10,13 +10,13 @@ import { PAGE_IDS } from '../src/i18n/pageConfig.mjs';
 
 const { transformSync } = createRequire(import.meta.url)('next/dist/build/swc');
 
-function mount(file, { local = false } = {}) {
+function mount(file, { page } = {}) {
   const window = new EventTarget();
   const document = new EventTarget();
   document.getElementById = () => ({});
   const slots = [];
   let cursor = 0, effects = [], root, dirty = false;
-  let params = new URLSearchParams();
+  let params = new URLSearchParams(page ? { page } : {});
   const state = { confirmed: false, prompts: 0, destroyed: 0, close: null, root: null };
   const t = key => key;
   const hooks = {
@@ -89,7 +89,7 @@ function mount(file, { local = false } = {}) {
   function render() {
     do {
       dirty = false; cursor = 0; effects = [];
-      state.root = Component({ local, onLogin() {} });
+      state.root = Component({ onLogin() {} });
       effects.forEach(effect => effect());
     } while (dirty);
     return state.root;
@@ -108,7 +108,7 @@ test('绘画工作区从打开到切换页面都保护退出，本机图库不�
   assert.equal(check(), true);
   painting.unmount();
   assert.equal(check(), false);
-  const tools = mount('./Workspace.jsx', { local: true });
+  const tools = mount('./Workspace.jsx', { page: PAGE_IDS.GALLERY });
   const event = new Event('beforeunload', { cancelable: true });
   tools.window.dispatchEvent(event);
   assert.equal(event.defaultPrevented, false);

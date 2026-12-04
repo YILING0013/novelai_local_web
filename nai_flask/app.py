@@ -274,7 +274,7 @@ def _current_session() -> tuple[str | None, dict[str, Any] | None]:
             g.request_login_mode = "none"
             return None, None
         entry["last_used_at"] = now
-        g.request_authenticated = True
+        g.request_authenticated = bool(entry["token"])
         g.request_login_mode = entry["login_mode"]
         return session_id, entry
 
@@ -336,11 +336,12 @@ def _expire_session_cookie(response: Response) -> None:
     )
 
 
-def session_required(*, csrf: bool = False) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
+def session_required(*, csrf: bool = False, allow_guest: bool = False) -> Callable[[Callable[..., Any]], Callable[..., Any]]:
     """
     要求路由具有有效内存会话，并可额外校验 CSRF。
 
     Args:
+        allow_guest: 本地工作区接口允许未绑定官方账号的浏览器会话。
         csrf: 是否要求 X-CSRF-Token 与内存会话完全匹配。
 
     Returns:
@@ -351,7 +352,7 @@ def session_required(*, csrf: bool = False) -> Callable[[Callable[..., Any]], Ca
         @wraps(function)
         def wrapped(*args: Any, **kwargs: Any) -> Any:
             session_id, entry = _current_session()
-            if entry is None:
+            if entry is None or (not allow_guest and not entry["token"]):
                 raise ApiError("Authentication is required.", 401, "AUTH_REQUIRED")
             if csrf:
                 supplied = request.headers.get("X-CSRF-Token", "")
@@ -360,7 +361,7 @@ def session_required(*, csrf: bool = False) -> Callable[[Callable[..., Any]], Ca
                     raise ApiError("The CSRF token is invalid.", 403, "CSRF_INVALID")
             g.local_session_id = session_id
             g.local_session = entry
-            g.request_authenticated = True
+            g.request_authenticated = bool(entry["token"])
             g.request_login_mode = entry["login_mode"]
             return function(*args, **kwargs)
 
@@ -869,7 +870,7 @@ def _request_auth_log_fields(app: Flask) -> tuple[bool, str]:
         if entry is None:
             return False, "none"
         mode = entry.get("login_mode")
-        return True, mode if mode in {"persistent_token", "password"} else "none"
+        return bool(entry["token"]), mode if mode in {"persistent_token", "password"} else "none"
 
 
 def _log_local_json(operation: str, collection: str, value: Any) -> None:
@@ -1271,18 +1272,24 @@ def create_app(
             "correlation_id": correlation_id,
         }), 500
 
+    @app.post("/api/session")
     @app.get("/api/session")
     def get_session() -> Response:
-        """读取当前内存会话，不存在时返回 authenticated=false。"""
-
-        _, entry = _current_session()
-        if entry is None:
-            return jsonify({"authenticated": False})
-        return jsonify({
-            "authenticated": True,
+        """读取会话；打开工作区时为新浏览器分配独立 Cookie 和 CSRF。"""
+        session_id, entry = _current_session()
+        new_session = entry is None
+        if new_session:
+            if request.method == "GET":
+                return jsonify({"authenticated": False})
+            session_id, entry = _create_session("", {}, login_mode="guest")
+        response = jsonify({
+            "authenticated": bool(entry["token"]),
             "csrf_token": entry["csrf_token"],
-            "account_snapshot": entry["account_snapshot"],
+            "account_snapshot": entry["account_snapshot"] if entry["token"] else None,
         })
+        if new_session:
+            _set_session_cookie(response, session_id)
+        return response
 
     @app.post("/api/session/persistent-token")
     def login_persistent_token() -> Response:
@@ -1557,8 +1564,9 @@ def create_app(
                 raise CredentialChangeError("恢复流程没有确认目标凭据")
             target_email = payload["target_email"].lower()
             session_id, entry = _current_session()
-            created_session = entry is None
-            if entry is None:
+            created_session = entry is None or not entry["token"]
+            if created_session:
+                _delete_session(session_id)
                 raw_snapshot = app.extensions["novelai_client"].account_snapshot(new_token)
                 snapshot = _build_account_snapshot(raw_snapshot, "password", target_email)
                 session_id, entry = _create_session(
@@ -1617,13 +1625,13 @@ def create_app(
                         "hasApiKey": selected["hasApiKey"], "rememberApiKey": selected["rememberApiKey"]})
 
     @app.get("/api/comic/llm-settings")
-    @session_required()
+    @session_required(allow_guest=True)
     def get_comic_llm_settings() -> Response:
         """读取 Provider 配置和密钥状态。"""
         return comic_llm_response(app.extensions["local_store"].read("comic-llm"))
 
     @app.put("/api/comic/llm-settings")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def comic_llm_settings() -> Response:
         """保存接口设置，按用户选择把密钥留在会话或记住到本机。"""
         payload = _request_json()
@@ -1677,7 +1685,7 @@ def create_app(
         return comic_llm_response(configuration)
 
     @app.post("/api/comic/llm-test")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def test_comic_llm() -> Response:
         """用已保存接口发送一条小型 JSON 请求，确认密钥、模型与结构化输出可用。"""
         provider = select_llm_provider(app.extensions["local_store"].read("comic-llm"), _request_json().get("providerId"))
@@ -1700,16 +1708,19 @@ def create_app(
         return jsonify({"success": True})
 
     @app.post("/api/comic/complete")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def complete_comic_stage() -> Response:
         """用当前账号已选的模型执行漫画项目的一个编排步骤，返回可编辑的 JSON 结果。"""
-        _ensure_no_account_recovery()
         body = _request_json()
         stage = body.get("modelField")
         if stage not in ("storyModel", "extractModel", "formatModel") or not isinstance(body.get("system"), str) or not isinstance(body.get("schema"), dict):
             raise ApiError("Invalid comic planning step.")
         provider = select_llm_provider(app.extensions["local_store"].read("comic-llm"), body.get("providerId"))
         settings = provider["settings"]
+        if settings["provider"] == "novelai":
+            if not g.local_session["token"]:
+                raise ApiError("Sign in to NovelAI to generate.", 401, "AUTH_REQUIRED")
+            _ensure_no_account_recovery()
         model = settings[stage] or settings["model"]
         system = body["system"] + "\nJSON Schema: " + json.dumps(body["schema"], ensure_ascii=False)
         messages = [{"role": "system", "content": system}, {"role": "user", "content": json.dumps(body.get("input"), ensure_ascii=False)}]
@@ -1734,7 +1745,7 @@ def create_app(
         return jsonify({"result": result})
 
     @app.post("/api/comic/plan")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def create_comic_plan() -> Response:
         """用 NovelAI 或已配置的自定义接口编排漫画，返回完整计划后才允许前端生图。
 
@@ -1744,15 +1755,18 @@ def create_app(
         Returns:
             可编辑的漫画计划及本次请求编号，不包含账号凭据。
         """
-        _ensure_no_account_recovery()
         correlation_id = _request_correlation_id()
         provider = select_llm_provider(app.extensions["local_store"].read("comic-llm"))
         settings = provider["settings"]
+        if settings["provider"] == "novelai":
+            if not g.local_session["token"]:
+                raise ApiError("Sign in to NovelAI to generate.", 401, "AUTH_REQUIRED")
+            _ensure_no_account_recovery()
         identity = llm_key_identity(provider)
         api_key = app.extensions["comic_llm_keys"].get(*identity) or g.local_session.get("llm_credentials", {}).get(identity, "")
         plan = plan_comic(
             app.extensions["novelai_client"], g.local_session["token"],
-            g.local_session["account_snapshot"]["subscription"], _request_json(),
+            g.local_session["account_snapshot"].get("subscription", {}), _request_json(),
             correlation_id=correlation_id,
             llm_settings=settings if settings["provider"] != "novelai" else None,
             llm_api_key=api_key,
@@ -2076,7 +2090,7 @@ def create_app(
         })
 
     @app.get("/api/suggest-tags")
-    @session_required()
+    @session_required(allow_guest=True)
     def suggest_bilingual_tags() -> Response:
         """把官方英文联想与本地中文词库合并，最多返回 40 条候选。
 
@@ -2097,7 +2111,7 @@ def create_app(
             raise ApiError("The selected model is not allowed.", 400, "MODEL_NOT_SUPPORTED")
         matches, seen = [], set()
         upstream_status = "not_requested"
-        if not re.search(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]", prompt):
+        if g.local_session["token"] and not re.search(r"[\u3400-\u4dbf\u4e00-\u9fff\uf900-\ufaff]", prompt):
             params = {"prompt": prompt}
             if model_name:
                 params["model"] = model_name
@@ -2142,7 +2156,7 @@ def create_app(
         return jsonify({"tags": matches, "count": len(matches), "upstream_status": upstream_status})
 
     @app.post("/api/translate-tags")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def translate_tags() -> Response:
         """在本地词库中按完整英文标签批量查询中文含义。
 
@@ -2167,7 +2181,7 @@ def create_app(
         return jsonify({"translations": translations})
 
     @app.get("/api/local/settings")
-    @session_required()
+    @session_required(allow_guest=True)
     def get_settings() -> Response:
         """读取本地设置对象。"""
 
@@ -2178,7 +2192,7 @@ def create_app(
         return jsonify({"settings": settings})
 
     @app.put("/api/local/settings")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def put_settings() -> Response:
         """合并并原子保存本地设置，先确认生成目录可写。"""
 
@@ -2203,7 +2217,7 @@ def create_app(
         return jsonify({"settings": saved})
 
     @app.get("/api/local/random-prompts")
-    @session_required()
+    @session_required(allow_guest=True)
     def get_random_prompts() -> Response:
         """读取本地随机提示词列表。"""
 
@@ -2214,7 +2228,7 @@ def create_app(
         return jsonify({"random_prompts": prompts})
 
     @app.put("/api/local/random-prompts")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def put_random_prompts() -> Response:
         """原子替换本地随机提示词列表。"""
 
@@ -2226,7 +2240,7 @@ def create_app(
         return jsonify({"random_prompts": saved})
 
     @app.get("/api/local/notes")
-    @session_required()
+    @session_required(allow_guest=True)
     def get_notes() -> Response:
         """读取全部本地笔记。"""
 
@@ -2235,7 +2249,7 @@ def create_app(
         return jsonify(notebook)
 
     @app.post("/api/local/works/archive-assets")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def stage_archive_asset() -> Response:
         """读取一张归档图片并生成供作品版本使用的独立快照。"""
         file = request.files.get("files")
@@ -2247,74 +2261,74 @@ def create_app(
         return jsonify(app.extensions["image_library"].versions.stage_archive_asset(content))
 
     @app.post("/api/local/works/archive")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def restore_work_archive() -> Response:
         """使用已验证的快照，一次恢复归档中的全部作品和版本。"""
         return jsonify(app.extensions["image_library"].versions.restore_archive(_request_json()))
 
     @app.get("/api/local/works")
-    @session_required()
+    @session_required(allow_guest=True)
     def works_list() -> Response:
         """读取本机作品摘要，图片始终通过受保护快照地址展示。"""
         return jsonify({"works": app.extensions["image_library"].versions.list_works()})
 
     @app.post("/api/local/works")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def works_create() -> Response:
         """创建空作品，只有附带图库图片时才同时创建首版。"""
         return jsonify(app.extensions["image_library"].versions.create_work(_request_json()))
 
     @app.post("/api/local/works/batch-delete")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def works_delete() -> Response:
         """批量删除作品历史，保留图库原图。"""
         return jsonify(app.extensions["image_library"].versions.delete_works(_request_json().get("ids")))
 
     @app.get("/api/local/works/<work_id>")
-    @session_required()
+    @session_required(allow_guest=True)
     def work_detail(work_id: str) -> Response:
         """读取作品的不可变参数、图片与分支父节点。"""
         return jsonify(app.extensions["image_library"].versions.get_work(work_id))
 
     @app.patch("/api/local/works/<work_id>")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def work_rename(work_id: str) -> Response:
         """重命名作品，不改写已有版本。"""
         return jsonify({"work": app.extensions["image_library"].versions.rename_work(work_id, _request_json().get("title"))})
 
     @app.patch("/api/local/works/<work_id>/blueprint")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def work_blueprint_update(work_id: str) -> Response:
         """保存作品画布布局与备注，版本参数和图片快照保持不变。"""
         return jsonify({"blueprint": app.extensions["image_library"].versions.save_blueprint(work_id, _request_json())})
 
     @app.post("/api/local/works/<work_id>/versions")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def version_create(work_id: str) -> Response:
         """从选定父节点提交参数或恢复历史，始终追加一个新版本。"""
         return jsonify(app.extensions["image_library"].versions.create_version(work_id, _request_json()))
 
     @app.get("/api/local/works/<work_id>/versions/<version_id>")
-    @session_required()
+    @session_required(allow_guest=True)
     def version_detail(work_id: str, version_id: str) -> Response:
         """读取单个版本的完整参数，工作台直接通过会话接口恢复图像输入。"""
         return jsonify(app.extensions["image_library"].versions.get_version(work_id, version_id))
 
     @app.patch("/api/local/works/<work_id>/versions/<version_id>")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def version_message_update(work_id: str, version_id: str) -> Response:
         """编辑节点改动说明，其他历史内容保持不变。"""
         return jsonify({"version": app.extensions["image_library"].versions.update_message(work_id, version_id, _request_json())})
 
     @app.get("/api/local/gallery/<image_id>/versions")
-    @session_required()
+    @session_required(allow_guest=True)
     def image_versions(image_id: str) -> Response:
         """读取图片在各个作品中的使用历史，原图移除后记录仍保留。"""
         return jsonify(app.extensions["image_library"].versions.image_versions(image_id))
 
     @app.get("/api/local/versions/assets/<asset_id>")
     @app.get("/api/local/versions/assets/<asset_id>/thumbnail")
-    @session_required()
+    @session_required(allow_guest=True)
     def version_asset(asset_id: str) -> Response:
         """按内容 ID 读取历史原图或缩略图，不开放任意系统路径。"""
         path = app.extensions["image_library"].versions.asset_path(asset_id, thumbnail=request.path.endswith("/thumbnail"))
@@ -2323,7 +2337,7 @@ def create_app(
         return response
 
     @app.get("/api/local/gallery")
-    @session_required()
+    @session_required(allow_guest=True)
     def gallery_list() -> Response:
         """按来源分页读取本机图库，返回缩略图地址而不返回原图数据。"""
         source = request.args.get("source", "references")
@@ -2351,13 +2365,13 @@ def create_app(
         return jsonify(result)
 
     @app.get("/api/local/gallery/collections")
-    @session_required()
+    @session_required(allow_guest=True)
     def gallery_collections() -> Response:
         """读取当前来源的智能收藏，收藏保存筛选条件而不复制图片。"""
         return jsonify({"collections": list_collections(app.extensions["image_library"], request.args.get("source"))})
 
     @app.post("/api/local/gallery/collections")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def gallery_collection_create() -> Response:
         """保存当前筛选条件，后续图片按同一条件自动加入结果。"""
         body = _request_json()
@@ -2365,13 +2379,13 @@ def create_app(
                                                         body.get("name", ""), body.get("filters", {}))})
 
     @app.delete("/api/local/gallery/collections/<collection_id>")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def gallery_collection_delete(collection_id: str) -> Response:
         """删除智能收藏定义，图库文件和普通分组不受影响。"""
         return jsonify({"deleted": delete_collection(app.extensions["image_library"], collection_id)})
 
     @app.get("/api/local/directories")
-    @session_required()
+    @session_required(allow_guest=True)
     def local_directories() -> Response:
         """浏览用户选择的本机目录，仅返回子目录和导航入口，不读取文件内容。"""
         library = app.extensions["image_library"]
@@ -2405,7 +2419,7 @@ def create_app(
                         "directories": directories, "roots": roots, "suggested_export_directory": str(suggested)})
 
     @app.post("/api/local/gallery/import")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def gallery_import() -> Response:
         """逐张导入上传图像，标题和提示词由图像元数据自动填写。"""
         files = request.files.getlist("files")
@@ -2435,20 +2449,20 @@ def create_app(
         return jsonify({"items": items, "errors": errors})
 
     @app.get("/api/local/gallery/<image_id>")
-    @session_required()
+    @session_required(allow_guest=True)
     def gallery_detail(image_id: str) -> Response:
         """按需读取当前图像的提示词、画风和参数。"""
         return jsonify(app.extensions["image_library"].get_image(image_id))
 
     @app.patch("/api/local/gallery/<image_id>")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def gallery_update(image_id: str) -> Response:
         """编辑图库索引中的说明、画风和分组，保留图像原文件。"""
         return jsonify(app.extensions["image_library"].update_image(image_id, _request_json()))
 
     @app.get("/api/local/gallery/<image_id>/file")
     @app.get("/api/local/gallery/<image_id>/thumbnail")
-    @session_required()
+    @session_required(allow_guest=True)
     def gallery_file(image_id: str) -> Response:
         """只通过索引 ID 提供当前图库中的图像，拒绝浏览任意系统路径。"""
         path = app.extensions["image_library"].image_path(image_id, thumbnail=request.path.endswith("/thumbnail"))
@@ -2457,20 +2471,20 @@ def create_app(
         return response
 
     @app.get("/api/local/gallery/groups")
-    @session_required()
+    @session_required(allow_guest=True)
     def gallery_groups() -> Response:
         """读取当前图库来源的本地分组。"""
         return jsonify({"groups": app.extensions["image_library"].list_groups(request.args.get("source", "references"))})
 
     @app.post("/api/local/gallery/groups")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def gallery_create_group() -> Response:
         """创建一个本地虚拟分组，不移动原始图片文件。"""
         body = _request_json()
         return jsonify(app.extensions["image_library"].create_group(body.get("name", ""), source=body.get("source", "references")))
 
     @app.post("/api/local/gallery/batch")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def gallery_batch() -> Response:
         """逐项执行分组、回收、恢复或元数据另存，并报告部分失败。"""
         body = _request_json()
@@ -2510,13 +2524,13 @@ def create_app(
         return jsonify({"items": items, "succeeded": succeeded, "errors": errors})
 
     @app.get("/api/local/inference")
-    @session_required()
+    @session_required(allow_guest=True)
     def inference_status() -> Response:
         """返回本机 Python 推理环境和模型缓存状态。"""
         return jsonify(app.extensions["local_inference"].status(g.local_session_id))
 
     @app.post("/api/local/inference/jobs")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def start_inference_job() -> tuple[Response, int]:
         """启动下载、加载或图像处理；图库输入只按受保护的图片 ID 读取。"""
         payload = _request_json()
@@ -2532,19 +2546,19 @@ def create_app(
         return jsonify(job), 202
 
     @app.get("/api/local/inference/jobs/<job_id>")
-    @session_required()
+    @session_required(allow_guest=True)
     def get_inference_job(job_id: str) -> Response:
         """读取本会话的后台任务及结果。"""
         return jsonify(app.extensions["local_inference"].get_job(job_id, g.local_session_id))
 
     @app.post("/api/local/inference/jobs/<job_id>/cancel")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def cancel_inference_job(job_id: str) -> Response:
         """取消本会话任务，保存阶段已开始时等待保存完成。"""
         return jsonify(app.extensions["local_inference"].cancel(job_id, g.local_session_id))
 
     @app.post("/api/local/inference/release")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def release_inference_model() -> Response:
         """释放空闲模型内存，不删除已下载的模型文件。"""
         app.extensions["local_inference"].release()
@@ -2553,7 +2567,7 @@ def create_app(
     @app.post("/api/local/note-groups")
     @app.put("/api/local/note-groups/<group_id>")
     @app.delete("/api/local/note-groups/<group_id>")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def change_note_group(group_id: str | None = None) -> Response:
         """原子创建、重命名或删除分组；删除时保留词条并移回未分组。"""
         payload = _request_json() if request.method != "DELETE" else {}
@@ -2583,7 +2597,7 @@ def create_app(
         return jsonify(app.extensions["local_store"].mutate_notebook(change))
 
     @app.post("/api/local/notes/batch")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def batch_notes() -> Response:
         """批量移动或删除词条，任一标题不存在时整次操作失败。"""
         payload = _request_json()
@@ -2607,7 +2621,7 @@ def create_app(
         return jsonify(app.extensions["local_store"].mutate_notebook(change))
 
     @app.post("/api/local/notes/import")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def import_notes() -> Response:
         """一次合并旧数组或含分组的导出文件；冲突和无效引用不会部分导入。"""
         content = _request_json().get("content")
@@ -2641,7 +2655,7 @@ def create_app(
         return jsonify(app.extensions["local_store"].mutate_notebook(change))
 
     @app.post("/api/local/notes")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def create_note() -> tuple[Response, int]:
         """新增一条带 opaque ID 的本地笔记。"""
 
@@ -2667,7 +2681,7 @@ def create_app(
         return jsonify({"note": note}), 201
 
     @app.put("/api/local/notes")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def update_note() -> Response:
         """按 ID/原标题更新笔记，或用 notes 数组事务化完整导入。"""
 
@@ -2742,7 +2756,7 @@ def create_app(
         return jsonify({"note": updated["note"]})
 
     @app.delete("/api/local/notes")
-    @session_required(csrf=True)
+    @session_required(csrf=True, allow_guest=True)
     def delete_note() -> Response:
         """优先按 ID，否则按原 UI 的唯一标题删除一条笔记。"""
 

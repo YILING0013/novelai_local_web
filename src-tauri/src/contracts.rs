@@ -60,6 +60,28 @@ async fn installed_backend_contract_shared_by_ipc_and_http() {
             .status(),
         403
     );
+    let guest: V = client
+        .post(format!("{origin}/api/session"))
+        .header("origin", &origin)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(guest["authenticated"], false);
+    assert!(guest["account_snapshot"].is_null());
+    for (path, expected) in [("local/works", 200), ("images/generate", 401)] {
+        let reply = client
+            .post(format!("{origin}/api/{path}"))
+            .header("origin", &origin)
+            .header("x-csrf-token", guest["csrf_token"].as_str().unwrap())
+            .json(&json!({"title":"Guest project"}))
+            .send()
+            .await
+            .unwrap();
+        assert_eq!(reply.status(), expected);
+    }
     let resp = client
         .post(&login)
         .header("origin", &origin)

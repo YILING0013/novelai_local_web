@@ -1,7 +1,6 @@
 "use client";
 
 import React, { useEffect, useState } from 'react';
-import { useRouter } from 'next/navigation';
 import {
   Alert, Box, Button, Container, Divider, Fade, Paper, TextField, Typography,
   alpha, useMediaQuery, useTheme,
@@ -16,7 +15,6 @@ import { useI18n } from '@/i18n/I18nProvider';
 import LanguageSwitcher from '@/components/i18n/LanguageSwitcher';
 
 export default function LoginPage() {
-  const router = useRouter();
   const theme = useTheme();
   const { t } = useI18n();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
@@ -36,6 +34,10 @@ export default function LoginPage() {
 
   useEffect(() => {
     let active = true;
+
+    apiClient.getSession().then(session => {
+      if (active && session.authenticated) window.location.replace('/main');
+    }).catch(requestError => { if (active) setError(requestError.message); });
 
     fetch('/metadata.json')
       .then((response) => {
@@ -98,7 +100,7 @@ export default function LoginPage() {
       const result = loginMode === 'token'
         ? await apiClient.loginWithPersistentToken(token)
         : await apiClient.loginWithPassword(email, password);
-      if (result.authenticated) router.replace('/main');
+      if (result.authenticated) window.location.replace('/main');
     } catch (requestError) {
       setError(requestError?.data?.message || requestError?.code || t('login.invalidCredentials'));
     } finally {
@@ -112,7 +114,7 @@ export default function LoginPage() {
     setLoading(true);
     try {
       const result = await apiClient.resolveAccountRecovery(recoveryForm);
-      if (result.authenticated && result.status === 'completed') router.replace('/main');
+      if (result.authenticated && result.status === 'completed') window.location.replace('/main');
     } catch (requestError) {
       setError(requestError?.data?.message || requestError?.code || t('login.invalidCredentials'));
     } finally {
@@ -189,9 +191,9 @@ export default function LoginPage() {
     <Box sx={{
       minHeight: '100vh', background: `url(${backgroundImage})`, backgroundSize: 'cover',
       backgroundPosition: 'center', backgroundAttachment: 'fixed', display: 'flex',
-      alignItems: 'center', justifyContent: 'center', padding: 2, position: 'relative',
+      flexDirection: 'column', alignItems: 'center', padding: 2, position: 'relative',
     }}>
-      <Container maxWidth="lg" sx={{ position: 'relative', zIndex: 1 }}>
+      <Container maxWidth="lg" sx={{ position: 'relative', zIndex: 1, my: 'auto' }}>
         <Fade in timeout={1000}>
           <Paper elevation={24} sx={{
             display: 'flex', flexDirection: 'row', width: '100%', maxWidth: 900,
@@ -315,11 +317,13 @@ export default function LoginPage() {
           </Paper>
         </Fade>
       </Container>
-      {!isMobile && (
-        <Box sx={{ position: 'fixed', right: 20, bottom: 20, zIndex: 3 }}>
-          <LanguageSwitcher sx={languageSwitcherStyle} />
-        </Box>
-      )}
+      <Box sx={{ alignSelf: 'flex-end', display: 'flex', alignItems: 'center', gap: 1, pt: 2 }}>
+        {!isMobile && <LanguageSwitcher sx={languageSwitcherStyle} />}
+        <Button id="continue-without-login" disabled={loading} onClick={() => window.location.replace('/main')}
+          sx={{ ...languageSwitcherStyle, color: '#fff', textTransform: 'none', '&:hover': { bgcolor: '#111827' } }}>
+          {t('login.continueWithoutLogin')}
+        </Button>
+      </Box>
     </Box>
   );
 }

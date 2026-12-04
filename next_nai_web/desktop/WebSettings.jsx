@@ -15,6 +15,7 @@ export default function WebSettings(){
       <FormControlLabel control={<Switch checked={Boolean(status?.enabled)} disabled={busy||!status||(!status.enabled&&invalid)} onChange={e=>apply(e.target.checked)}/>} label={zh?'启用 Web 访问':'Enable Web access'}/>
       <TextField label={zh?'端口':'Port'} size="small" value={port} error={invalid} onChange={e=>setPort(e.target.value)}/>
       <FormControlLabel control={<Switch checked={lan} onChange={e=>setLan(e.target.checked)}/>} label={zh?'允许局域网设备访问':'Allow devices on the local network'}/>
+      {lan && <Typography variant="body2" color="text.secondary">{zh?'局域网内能打开此地址的设备可直接查看和修改本机作品。':'Devices that can reach this address can view and edit the local workspace.'}</Typography>}
       {status&&(Number(port)!==status.port||lan!==status.lan||status.enabled&&!status.running)&&<Button disabled={busy||invalid} onClick={()=>apply(status.enabled||false)}>{zh?'应用更改':'Apply changes'}</Button>}
       {error&&<Alert severity="error">{error}</Alert>}
       {status?.urls?.map(url=><Typography key={url} sx={{userSelect:'all'}}>{url}</Typography>)}

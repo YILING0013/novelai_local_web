@@ -3,7 +3,7 @@ import { Alert, Box, Button, Stack, TextField, Typography } from '@mui/material'
 import api from '@/utils/ApiClient';
 import { useI18n } from '@/i18n/I18nProvider';
 
-export default function SignIn({ onSuccess, android = false }) {
+export default function SignIn({ onEnterWorkspace, android = false }) {
   const { t, locale }=useI18n();
   const [password,setPassword]=useState(false),[recovery,setRecovery]=useState(false);
   const [fields,setFields]=useState({}),[busy,setBusy]=useState(false),[error,setError]=useState('');
@@ -13,7 +13,7 @@ export default function SignIn({ onSuccess, android = false }) {
   async function submit(e){
     e.preventDefault(); if(busy)return;setError('');setBusy(true);
     try {const s=recovery?await api.resolveAccountRecovery(fields):password?await api.loginWithPassword(fields.email,fields.password):await api.loginWithPersistentToken(fields.token);
-      if(s.authenticated)onSuccess();else setError(t('login.invalidCredentials'));
+      if(s.authenticated)onEnterWorkspace();else setError(t('login.invalidCredentials'));
     }catch(e){setError(e.data?.message||e.message)}finally{setBusy(false)}
   }
   return <Box component="main" sx={{ flex:1,minHeight:0, width:'100%',bgcolor:'background.paper',display:'grid',gridTemplateColumns:{xs:'minmax(0,1fr)',md:'minmax(280px,1fr) minmax(420px,1fr)'},overflow:'hidden' }}>
@@ -33,6 +33,10 @@ export default function SignIn({ onSuccess, android = false }) {
         <Button type="submit" size="large" variant="contained" disabled={busy} sx={android ? { minHeight: 44, borderRadius: 2, boxShadow: 'none', textTransform: 'none', fontWeight: 600 } : undefined}>{busy?t('login.loggingIn'):recovery?t('login.local.resolveRecovery'):t('login.login')}</Button>
         {!recovery&&<Button disabled={busy} onClick={()=>{setPassword(v=>!v);setError('')}}>{t(password?'login.local.usePat':'login.local.useEmailPassword')}</Button>}
       </Stack>
+      <Button id="continue-without-login" type="button" disabled={busy} onClick={onEnterWorkspace}
+        sx={{ alignSelf: 'flex-end', flexShrink: 0, mt: 2, textTransform: 'none' }}>
+        {t('login.continueWithoutLogin')}
+      </Button>
     </Box>
   </Box>;
 }

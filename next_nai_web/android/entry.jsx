@@ -2,7 +2,6 @@ import { Suspense, lazy, useCallback, useEffect, useState } from 'react';
 import { createRoot } from 'react-dom/client';
 import { HashRouter, useLocation, useNavigate } from 'react-router-dom';
 import { Alert, Box, Button, CircularProgress, Dialog, DialogActions, DialogContent, Snackbar } from '@mui/material';
-import { CollectionsOutlined } from '@mui/icons-material';
 import { App } from '@capacitor/app';
 import { Browser } from '@capacitor/browser';
 import { SystemBars, SystemBarsStyle } from '@capacitor/core';
@@ -30,16 +29,15 @@ window.novelaiSaveFile = saveAs;
 window.novelaiCopyImage = file => withTransfer(file, id => local.copyImage({ id }));
 
 function Routes() {
-  const { pathname } = useLocation();
+  const { pathname, search } = useLocation();
   const navigate = useNavigate();
   const history = useDesktopHistory();
-  const { t, locale } = useI18n();
+  const { t } = useI18n();
   const { mode } = useAppTheme();
   const [error, setError] = useState('');
   const [previewUrl, setPreviewUrl] = useState('');
   const [appVersion, setAppVersion] = useState('');
-  const [checking, setChecking] = useState(pathname !== '/local');
-  const auth = pathname !== '/main' && pathname !== '/local';
+  const auth = pathname === '/login';
   const [sharedImage, setSharedImage] = useState(null);
   const [shareReady, setShareReady] = useState(true);
   const [readingShare, setReadingShare] = useState(false);
@@ -52,7 +50,7 @@ function Routes() {
   const editSharedImage = (file) => {
     setLocalImageRequest({ id: crypto.randomUUID(), file });
     closeSharedImage();
-    navigate('/local?page=image-processing');
+    navigate('/main?page=image-processing', { replace: true });
   };
   useEffect(() => { void App.getInfo().then(({ version }) => setAppVersion(version)); }, []);
 
@@ -83,17 +81,18 @@ function Routes() {
   }, [sharedImage, shareReady, readingShare]);
 
   useEffect(() => {
-    if (!checking) return;
+    if (pathname === '/local') navigate({ pathname: '/main', search }, { replace: true });
+    if (pathname !== '/') return;
     let active = true;
-    api.getSession().then((session) => {
+    api.getSession().then(session => {
+      if (active) navigate({ pathname: session.authenticated ? '/main' : '/login', search }, { replace: true });
+    }).catch(failure => {
       if (!active) return;
-      setChecking(false);
-      navigate(session.authenticated ? '/main' : '/login', { replace: true });
-    }).catch((failure) => {
-      if (active) { setError(failure.message); setChecking(false); }
+      setError(failure.message);
+      navigate('/login', { replace: true });
     });
     return () => { active = false; };
-  }, [checking, navigate]);
+  }, [pathname, search, navigate]);
 
   useEffect(() => {
     void SystemBars.setStyle({ style: mode === 'dark' ? SystemBarsStyle.Dark : SystemBarsStyle.Light });
@@ -152,17 +151,15 @@ function Routes() {
     <ImageShareGesture />
     <Snackbar open={Boolean(shareError)} message={t(shareError === 'SHARED_IMAGE_TOO_LARGE' ? 'imageShare.tooLarge' : 'imageShare.invalid')}
       autoHideDuration={4500} onClose={() => setShareError('')} />
-    {sharedImage && !checking && pathname !== '/main' && <Suspense fallback={null}>
+    {sharedImage && auth && <Suspense fallback={null}>
       <LocalSharedImageImport file={sharedImage} onClose={closeSharedImage} onEdit={editSharedImage} />
     </Suspense>}
     {error && <Alert severity="error" onClose={() => setError('')}>{error}</Alert>}
-    {auth && <MobileTitleBar actions={[{
-      label: locale === 'zh-CN' ? '本机工具' : 'Local tools', icon: <CollectionsOutlined />,
-      onClick: () => { setChecking(false); navigate('/local'); },
-    }]} />}
+    {auth && <MobileTitleBar />}
     <Suspense fallback={<CircularProgress sx={{ m: 'auto' }} />}>
-      {checking ? <CircularProgress sx={{ m: 'auto' }} /> : auth ? <SignIn android onSuccess={() => navigate('/main', { replace: true })} />
-        : <Workspace android appVersion={appVersion} TitleBar={MobileTitleBar} local={pathname === '/local'} onLogin={() => navigate('/login', { replace: true })}
+      {pathname === '/' ? <CircularProgress sx={{ m: 'auto' }} />
+        : auth ? <SignIn android onEnterWorkspace={() => navigate('/main', { replace: true })} />
+        : <Workspace android appVersion={appVersion} TitleBar={MobileTitleBar} onLogin={() => navigate('/login')}
             sharedImage={sharedImage} onSharedImageHandled={closeSharedImage}
             sharedImageRequest={localImageRequest} onSharedImageRequestHandled={() => setLocalImageRequest(null)} />}
     </Suspense>
@@ -176,5 +173,5 @@ function Routes() {
 }
 
 createRoot(document.getElementById('root')).render(
-  <HashRouter><AppProviders><DesktopHistoryProvider><AndroidUpdateProvider><Routes /></AndroidUpdateProvider></DesktopHistoryProvider></AppProviders></HashRouter>,
+  <HashRouter useTransitions={false}><AppProviders><DesktopHistoryProvider><AndroidUpdateProvider><Routes /></AndroidUpdateProvider></DesktopHistoryProvider></AppProviders></HashRouter>,
 );

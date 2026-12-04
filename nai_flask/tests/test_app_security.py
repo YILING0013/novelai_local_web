@@ -116,6 +116,23 @@ def test_session_login_and_csrf_boundary(client, fake_client):
     assert rejected.get_json()["code"] == "CSRF_INVALID"
 
 
+def test_guest_workspace_supports_local_tools_and_blocks_official_requests(client, fake_client):
+    guest = client.post("/api/session", headers={"Origin": ORIGIN}).get_json()
+    assert guest["authenticated"] is False and guest["account_snapshot"] is None
+    headers = {"Origin": ORIGIN, "X-CSRF-Token": guest["csrf_token"]}
+    assert client.post("/api/session", headers={"Origin": ORIGIN}).get_json() == guest
+    assert client.get("/api/local/gallery").status_code == 200
+    assert client.put("/api/local/settings", json={"settings": {"theme": "dark"}}, headers=headers).status_code == 200
+    assert client.put("/api/local/settings", json={}, headers={"Origin": ORIGIN}).status_code == 403
+    assert client.get("/api/suggest-tags?prompt=girl").get_json()["upstream_status"] == "not_requested"
+    for path in ("images/generate", "images/augment", "images/upscale", "images/vibe", "comic/plan"):
+        assert client.post(f"/api/{path}", json={}, headers=headers).status_code == 401
+    assert client.get("/api/account").status_code == 401
+    assert fake_client.calls == []
+    login(client)
+    assert client.post("/api/session", headers={"Origin": ORIGIN}).get_json()["authenticated"] is True
+
+
 def test_host_origin_and_cors_are_restricted(client):
     host_response = client.get("/api/session", headers={"Host": "attacker.example"})
     assert host_response.status_code == 400

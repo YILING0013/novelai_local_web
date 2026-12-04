@@ -107,26 +107,19 @@ public class LocalAppTest {
     }
 
     @Test
-    public void packagedUiReachesOfflineGallery() throws Exception {
+    public void packagedUiOpensWorkspaceWithoutLogin() throws Exception {
         try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
-            waitFor(activity, "Boolean(document.querySelector('form input[type=password]'))");
-            evaluate(activity, "document.querySelector('[data-mobile-titlebar] button[aria-haspopup=menu]').click()");
-            waitFor(activity, "Boolean(document.querySelector('[role=menuitem]'))");
-            assertEquals("true", evaluate(activity, """
-                    (() => {
-                      const link = [...document.querySelectorAll('[role=menuitem]')].find(x => /本机工具|Local tools/.test(x.innerText));
-                      link?.click();
-                      return Boolean(link);
-                    })()
-                    """));
+            waitFor(activity, "location.hash === '#/login' && Boolean(document.querySelector('form input[type=password]'))");
+            tap(activity, "#continue-without-login");
+            waitFor(activity, "Boolean(document.querySelector('[data-testid=mobile-generation-toolbar]'))");
+            waitFor(activity, "Boolean([...document.querySelectorAll('button:disabled')].find(x => /登录后可在线生成|Sign in to generate/.test(x.getAttribute('aria-label') || x.textContent)))");
             evaluate(activity, "window.androidSmoke = ''; fetch('/api/local/inference').then(x=>x.json()).then(x=>window.androidSmoke=x.runtime.providers.join(','));");
             for (int i = 0; i < 50; i++) {
                 if ("\"CPUExecutionProvider\"".equals(evaluate(activity, "window.androidSmoke"))) break;
                 Thread.sleep(250);
             }
             assertEquals("\"CPUExecutionProvider\"", evaluate(activity, "window.androidSmoke"));
-            assertEquals("\"#/local\"", evaluate(activity, "location.hash"));
-            waitFor(activity, "document.querySelectorAll('[role=tab]').length >= 6");
+            assertEquals("\"#/main\"", evaluate(activity, "location.hash"));
             evaluate(activity, """
                     window.androidSave = null;
                     window.novelaiSaveFile(new Blob(['fixture'], { type: 'text/plain' }), 'android-fixture.txt')
@@ -237,6 +230,7 @@ public class LocalAppTest {
         try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
             activity.onActivity(main -> main.setRequestedOrientation(android.content.pm.ActivityInfo.SCREEN_ORIENTATION_PORTRAIT));
             waitFor(activity, "Boolean(document.querySelector('[data-mobile-titlebar]'))");
+            waitFor(activity, "Boolean(document.querySelector('form input[type=password]'))");
             // 只替换当前 WebView 的账户快照。模型、设置和图库仍经由原生桥接，不访问官方账户。
             evaluate(activity, """
                     (() => {
@@ -362,21 +356,7 @@ public class LocalAppTest {
     @Test
     public void mobilePreciseReferenceUsesHighAndRestoresMedium() throws Exception {
         try (ActivityScenario<MainActivity> activity = ActivityScenario.launch(MainActivity.class)) {
-            waitFor(activity, "Boolean(document.querySelector('[data-mobile-titlebar]'))");
-            // 账户快照仅用于打开 APK 内的绘画页；上传合成图片和编辑参考设置均在本机完成。
-            evaluate(activity, """
-                    (() => {
-                      const request = window.fetch;
-                      const snapshot = { subscription: { active: true, tier: 3 }, anlas: { total: 500 }, information: {} };
-                      window.fetch = (input, init) => {
-                        const path = new URL(input instanceof Request ? input.url : input, location.href).pathname;
-                        if (path === '/api/session') return Promise.resolve(Response.json({ authenticated: true, account_snapshot: snapshot }));
-                        if (path === '/api/account') return Promise.resolve(Response.json({ account_snapshot: snapshot }));
-                        return request(input, init);
-                      };
-                      location.hash = '#/main?page=ai-painting';
-                    })()
-                    """);
+            tap(activity, "#continue-without-login");
             tap(activity, "[data-mobile-generation-footer] button[aria-label=打开参数面板], [data-mobile-generation-footer] button[aria-label=\"Open parameters\"]");
             String model = "document.querySelector('[data-mobile-parameter-header]') && [...document.querySelectorAll('[role=combobox][aria-labelledby*=\"model-select-label\"]')].find(e=>e.getClientRects().length && getComputedStyle(e).visibility==='visible')";
             waitFor(activity, "Boolean(" + model + ")");
