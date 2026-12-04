@@ -3,16 +3,40 @@ import { sha256 } from '../utils/cryptoUtils';
 import { fetchUrlAsBlob } from '@/utils/mediaAssets';
 
 let database;
-const fields = ['width', 'height', 'model', 'prompt', 'seed', 'filename', 'galleryParameters', 'isComposited', 'isGenerationResult', 'comicProjectId', 'version'];
+const fields = ['width', 'height', 'model', 'prompt', 'seed', 'filename', 'isComposited', 'isGenerationResult', 'comicProjectId', 'version'];
 
-/** 打开工作区历史。此库只拥有历史副本，移除历史不会删除输出目录中的原图。 */
+// 列表只读取这些字段。完整生成参数可能包含很大的参考图，跟原图一起留在 images。
+function historyIndex(owner, id, session, created, item) {
+  return { owner, id, session, created, item: Object.fromEntries(fields.filter(key => item[key] !== undefined).map(key => [key, item[key]])) };
+}
+
+/** 打开本机历史。首次升级只逐条建立索引，原图保留在原位置。 */
 function openHistory() {
   if (!database) database = new Promise((resolve, reject) => {
-    const request = indexedDB.open('novelai-local-image-history', 1);
-    request.onupgradeneeded = () => {
-      request.result.createObjectStore('images', { keyPath: ['owner', 'id'] }).createIndex('owner', 'owner');
+    const request = indexedDB.open('novelai-local-image-history', 2);
+    request.onupgradeneeded = ({ oldVersion }) => {
+      const db = request.result;
+      const images = oldVersion === 0 ? db.createObjectStore('images', { keyPath: ['owner', 'id'] }) : request.transaction.objectStore('images');
+      if (oldVersion === 0) images.createIndex('owner', 'owner');
+      const index = db.createObjectStore('index', { keyPath: ['owner', 'id'] });
+      index.createIndex('owner', 'owner');
+      db.createObjectStore('thumbnails');
+      if (oldVersion === 1) {
+        const rows = images.openCursor();
+        rows.onsuccess = () => {
+          const cursor = rows.result;
+          if (!cursor) return;
+          const { owner, id, session, created, item } = cursor.value;
+          index.put(historyIndex(owner, id, session, created, item));
+          cursor.continue();
+        };
+      }
     };
-    request.onsuccess = () => resolve(request.result);
+    request.onsuccess = () => {
+      const db = request.result;
+      db.onversionchange = () => { db.close(); database = null; };
+      resolve(db);
+    };
     request.onerror = () => { database = null; reject(request.error); };
   });
   return database;
@@ -28,48 +52,89 @@ function historySession() {
   return id;
 }
 
-/** 读取指定账号和输出目录的历史，按生成顺序返回可展示的图片。 */
+function historyReaders(db, owner, id) {
+  const key = [owner, id];
+  const read = name => new Promise((resolve, reject) => {
+    const request = db.transaction(name).objectStore(name).get(key);
+    request.onsuccess = () => resolve(request.result);
+    request.onerror = () => reject(request.error);
+  });
+  return {
+    readGalleryParameters: async () => (await read('images'))?.item.galleryParameters,
+    readHistoryBlob: async preview => {
+      if (preview) {
+        const thumbnail = await read('thumbnails');
+        if (thumbnail) return thumbnail;
+      }
+      const row = await read('images');
+      if (!row) throw new Error('gallery.errors.missingImage');
+      if (!preview) return row.blob;
+      // 首次看见图片时才制作缩略图。浏览器无法生成缩略图时仍能查看和导出原文件。
+      let bitmap;
+      try {
+        bitmap = await createImageBitmap(row.blob);
+        const ratio = Math.min(1, 400 / Math.max(bitmap.width, bitmap.height));
+        const canvas = document.createElement('canvas');
+        canvas.width = Math.max(1, Math.round(bitmap.width * ratio));
+        canvas.height = Math.max(1, Math.round(bitmap.height * ratio));
+        canvas.getContext('2d').drawImage(bitmap, 0, 0, canvas.width, canvas.height);
+        const thumbnail = await new Promise(resolve => canvas.toBlob(resolve, 'image/webp', 0.8));
+        if (!thumbnail) return row.blob;
+        // 解码期间可能已删除历史；同一个事务检查索引，避免写回已删除的缩略图。
+        const tx = db.transaction(['index', 'thumbnails'], 'readwrite');
+        const exists = tx.objectStore('index').get(key);
+        exists.onsuccess = () => { if (exists.result?.created === row.created) tx.objectStore('thumbnails').put(thumbnail, key); };
+        return thumbnail;
+      } catch { return row.blob; }
+      finally { bitmap?.close(); }
+    },
+  };
+}
+
+/** 读取账号和输出目录的轻量索引，按生成顺序返回历史，选图后才读取原图。 */
 export async function restoreImageHistory(account, directory) {
   const owner = await sha256(JSON.stringify([account, directory]));
   const db = await openHistory();
   const session = historySession();
   const keep = localStorage.getItem('keepImageHistory') === 'true';
   const rows = await new Promise((resolve, reject) => {
-    const tx = db.transaction('images', 'readwrite');
-    const store = tx.objectStore('images');
-    const request = store.index('owner').getAll(owner);
+    const tx = keep ? db.transaction('index') : db.transaction(['index', 'images', 'thumbnails'], 'readwrite');
+    const request = tx.objectStore('index').index('owner').getAll(owner);
     let visible;
     request.onsuccess = () => {
       visible = request.result.filter(row => {
         if (keep || row.session === session) return true;
-        store.delete([owner, row.id]);
+        for (const name of tx.objectStoreNames) tx.objectStore(name).delete([owner, row.id]);
         return false;
       });
     };
     tx.oncomplete = () => resolve(visible);
     tx.onabort = () => reject(tx.error);
   });
-  return rows.sort((a, b) => a.created - b.created).map(row => {
-    const src = URL.createObjectURL(row.blob);
-    return { ...row.item, id: row.id, type: 'image', src, originalSrc: src, downloadSrc: src, cachedBlob: row.blob, objectUrlToRevoke: src };
-  });
+  return rows.sort((a, b) => a.created - b.created).map(row => ({
+    ...row.item, id: row.id, type: 'image', ...historyReaders(db, owner, row.id),
+  }));
 }
 
-/** 保存或移除指定分区的单张历史图片。写操作由调用方按顺序提交。 */
+/** 将单张图片和索引一起保存或移除，保存成功后返回绑定到该记录的读取函数。 */
 export async function writeImageHistory(account, directory, item, remove = false) {
   const owner = await sha256(JSON.stringify([account, directory]));
   const db = await openHistory();
-  const row = remove ? null : {
-    owner, id: item.id, session: historySession(), created: Date.now(),
-    blob: item.cachedBlob || await fetchUrlAsBlob(item.downloadSrc || item.src),
-    item: Object.fromEntries(fields.filter(key => item[key] !== undefined).map(key => [key, item[key]])),
-  };
+  const key = [owner, item.id];
+  const blob = remove ? null : item.cachedBlob || await fetchUrlAsBlob(item.downloadSrc || item.src);
   await new Promise((resolve, reject) => {
-    const tx = db.transaction('images', 'readwrite');
-    const store = tx.objectStore('images');
-    if (remove) store.delete([owner, item.id]);
-    else store.put(row);
+    const tx = db.transaction(['index', 'images', 'thumbnails'], 'readwrite');
     tx.oncomplete = resolve;
     tx.onabort = () => reject(tx.error);
+    tx.objectStore('thumbnails').delete(key);
+    if (remove) {
+      tx.objectStore('images').delete(key);
+      tx.objectStore('index').delete(key);
+    } else {
+      const index = historyIndex(owner, item.id, historySession(), Date.now(), item);
+      tx.objectStore('index').put(index);
+      tx.objectStore('images').put({ ...index, blob, item: { ...index.item, galleryParameters: item.galleryParameters } });
+    }
   });
+  return remove ? null : historyReaders(db, owner, item.id);
 }

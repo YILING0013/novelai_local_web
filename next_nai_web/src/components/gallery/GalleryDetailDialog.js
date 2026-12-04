@@ -1,7 +1,7 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, CircularProgress, Dialog, IconButton, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material';
+import { useMediaQuery, Accordion, AccordionDetails, AccordionSummary, Alert, Box, Button, Chip, CircularProgress, Dialog, IconButton, MenuItem, Stack, TextField, Tooltip, Typography } from '@mui/material';
 import { ChevronLeft, ChevronRight, Close, ContentCopy, DeleteForeverOutlined, DeleteOutline, DescriptionOutlined, DownloadOutlined, EditOutlined, ExpandMore, ImageOutlined, PaletteOutlined, RestoreFromTrashOutlined, SaveOutlined, History, Search } from '@mui/icons-material';
 import apiClient from '@/utils/ApiClient';
 import { copyTextToClipboard } from '@/utils/browserCapabilities.mjs';
@@ -24,6 +24,7 @@ export default function GalleryDetailDialog({ androidLayout = false, entryId, gr
   const [error, setError] = useState('');
   const [notice, setNotice] = useState('');
   const [editing, setEditing] = useState(false);
+  const touchLayout = useMediaQuery('(max-width: 599.95px), (pointer: coarse)');
   const [draft, setDraft] = useState({});
   const [selectedText, setSelectedText] = useState('');
   const promptRef = useRef(null);
@@ -80,7 +81,7 @@ export default function GalleryDetailDialog({ androidLayout = false, entryId, gr
   const trashed = Boolean(entry?.trashed_at);
   const actionBusy = busy || operationBusy;
   const cardSx = { p: { xs: 1.5, md: 2 }, border: 1, borderColor: 'divider', borderRadius: 2, bgcolor: 'background.paper' };
-  const promptSx = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 1.85, userSelect: 'text', fontSize: 13.5, maxHeight: { xs: 220, md: 280 }, overflowY: 'auto' };
+  const promptSx = { whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 1.85, userSelect: 'text', fontSize: 13.5, WebkitUserSelect: 'text', touchAction: 'manipulation' };
 
   return <Dialog open fullScreen onClose={() => !actionBusy && onClose()} aria-labelledby="gallery-detail-title">
     <Stack direction="row" alignItems="center" spacing={1} sx={{ px: { xs: 1, sm: 2 }, py: 0.75, borderBottom: 1, borderColor: 'divider', flexShrink: 0 }}>
@@ -140,7 +141,7 @@ export default function GalleryDetailDialog({ androidLayout = false, entryId, gr
                       </Stack>}
                     </Stack>
                     {editing ? <TextField fullWidth multiline minRows={field === 'prompt' ? 5 : 2} maxRows={14} size="small" label={t(`gallery.${field}`)} value={draft[field]} onChange={(event) => setDraft({ ...draft, [field]: event.target.value })} />
-                      : <Typography ref={field === 'prompt' ? promptRef : undefined} tabIndex={0} variant="body2" color={entry[field] ? 'text.primary' : 'text.secondary'} sx={promptSx}>{entry[field] || t('gallery.emptyPrompt')}</Typography>}
+                      : <Typography ref={field === 'prompt' ? promptRef : undefined} onDoubleClick={touchLayout && !trashed && !actionBusy ? () => setEditing(true) : undefined} tabIndex={0} variant="body2" color={entry[field] ? 'text.primary' : 'text.secondary'} sx={promptSx}>{entry[field] || t('gallery.emptyPrompt')}</Typography>}
                   </Box>)}
                 </Stack>
                 {!trashed && !editing && <Stack direction="row" spacing={0.75} alignItems="flex-start" sx={{ mt: 1.5, px: 1, py: 0.75, bgcolor: 'action.hover', borderRadius: 1 }}>
@@ -156,7 +157,7 @@ export default function GalleryDetailDialog({ androidLayout = false, entryId, gr
                   </Stack>}
                 </Stack>
                 {editing ? <TextField fullWidth multiline minRows={2} maxRows={8} size="small" label={t('gallery.style_prompt')} value={draft.style_prompt} onChange={(event) => setDraft({ ...draft, style_prompt: event.target.value })} />
-                  : <Typography variant="body2" color={entry.style_prompt ? 'text.primary' : 'text.secondary'} sx={promptSx}>{entry.style_prompt || t('gallery.noStyle')}</Typography>}
+                  : <Typography onDoubleClick={touchLayout && !trashed && !actionBusy ? () => setEditing(true) : undefined} variant="body2" color={entry.style_prompt ? 'text.primary' : 'text.secondary'} sx={promptSx}>{entry.style_prompt || t('gallery.noStyle')}</Typography>}
               </Box>
               {editing && <Stack spacing={1}><Button variant="contained" startIcon={<SaveOutlined />} disabled={actionBusy} onClick={() => save(draft)}>{t(busy ? 'gallery.saving' : 'gallery.saveDetails')}</Button><Typography variant="caption" color="text.secondary">{t('gallery.catalogEditHint')}</Typography></Stack>}
               {parameters.characterTabs?.length > 0 && <Box ref={rolePromptRef} sx={cardSx}>

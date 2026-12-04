@@ -141,3 +141,14 @@ export const downloadUrlToFile = async (url, fileName) => {
   const blob = await fetchUrlAsBlob(url);
   await downloadBlobToFile(blob, fileName);
 };
+
+/**
+ * 按需读取一张结果的原图，供导出、局部重绘和图片处理使用。
+ * @param {object} item 新生成的结果或从存储恢复的历史索引。
+ * @returns {Promise<Blob>} 原始图片文件。
+ */
+export async function readHistoryImage(item) {
+  if (item.cachedBlob) return item.cachedBlob;
+  if (item.readHistoryBlob) return item.readHistoryBlob(false);
+  return fetchUrlAsBlob(item.downloadSrc || item.originalSrc || item.src);
+}

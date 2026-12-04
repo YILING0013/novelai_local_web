@@ -2,12 +2,13 @@
 
 import { createClientId } from '@/utils/browserCapabilities.mjs';
 
+import HistoryImage from '../Generation/HistoryImage';
 import { useEffect, useRef, useState } from 'react';
 import { Alert, Box, Button, ButtonBase, Checkbox, CircularProgress, Dialog, DialogActions, DialogContent, DialogTitle, List, ListItemButton, ListItemText, MenuItem, Tab, Tabs, TextField, Typography, useTheme } from '@mui/material';
 import { alpha, darken, lighten } from '@mui/material/styles';
 import { UploadFile } from '@mui/icons-material';
 import { useI18n } from '@/i18n/I18nProvider';
-import { fetchUrlAsBlob } from '@/utils/mediaAssets';
+import { fetchUrlAsBlob, readHistoryImage } from '@/utils/mediaAssets';
 import apiClient from '@/utils/ApiClient';
 import { loadComicLibrary } from '../ComicWorkspace/comicStorage.mjs';
 import { readComicProject } from '../ComicWorkspace/comicProject.mjs';
@@ -73,7 +74,7 @@ export default function ImageProcessingWorkspace({ active, generatedItems, galle
           setImportRequest({ id: galleryRequest.id, files: [galleryRequest.file] });
         } else if (galleryRequest.generatedItem) {
           const item = galleryRequest.generatedItem;
-          const blob = item.cachedBlob || await fetchUrlAsBlob(item.downloadSrc || item.originalSrc || item.src);
+          const blob = await readHistoryImage(item);
           const extension = blob.type === 'image/jpeg' ? 'jpg' : blob.type.split('/')[1];
           setImportRequest({ id: galleryRequest.id, files: [new File([blob], `generated-${item.id}.${extension}`, { type: blob.type })] });
         } else {
@@ -146,14 +147,17 @@ export default function ImageProcessingWorkspace({ active, generatedItems, galle
     try {
       const id = createClientId();
       if (picker === 'gallery') {
-        const files = await Promise.all(sourceEntries.filter((entry) => selected.includes(entry.id)).map(async (entry) => {
+        const files = [];
+        const selection = new Set(selected);
+        for (const entry of sourceEntries) {
+          if (!selection.has(entry.id)) continue;
           const blob = source === 'session'
-            ? entry.cachedBlob || await fetchUrlAsBlob(entry.downloadSrc || entry.originalSrc || entry.src)
+            ? await readHistoryImage(entry)
             : await fetchUrlAsBlob((await apiClient.getGalleryEntry(entry.id)).url);
           const extension = blob.type === 'image/jpeg' ? 'jpg' : blob.type.split('/')[1];
           const filename = source === 'session' ? `generated-${entry.id}.${extension}` : entry.filename;
-          return new File([blob], filename, { type: blob.type });
-        }));
+          files.push(new File([blob], filename, { type: blob.type }));
+        }
         setImportRequest({ id, files });
       } else {
         const documents = await comicPagesToDocuments(comicPages.filter((page) => selected.includes(page.id)), locale === 'zh-CN' ? 'zh' : 'en');
@@ -168,7 +172,7 @@ export default function ImageProcessingWorkspace({ active, generatedItems, galle
     }
   };
 
-  const sourceEntries = source === 'session' ? generatedItems.filter((item) => item.type !== 'video') : gallery.entries.filter((entry) => entry.source === source);
+  const sourceEntries = !picker ? [] : source === 'session' ? generatedItems.filter((item) => item.type !== 'video') : gallery.entries.filter((entry) => entry.source === source);
   const visibleEntries = source === 'session' ? sourceEntries.filter((entry) => `${entry.title || ''} ${entry.filename || ''} ${entry.prompt || ''} ${entry.id}`.toLowerCase().includes(query.toLowerCase())) : sourceEntries;
   const toggleSelected = (id) => setSelected((previous) => previous.includes(id) ? previous.filter((value) => value !== id) : [...previous, id]);
 
@@ -234,7 +238,7 @@ export default function ImageProcessingWorkspace({ active, generatedItems, galle
             <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill, minmax(140px, 1fr))', gap: 1 }}>
               {visibleEntries.map((entry, index) => <ButtonBase key={entry.id} onClick={() => toggleSelected(entry.id)} aria-label={entry.title || entry.filename || `${text.generatedImage} ${index + 1}`} aria-pressed={selected.includes(entry.id)} sx={{ position: 'relative', display: 'flex', flexDirection: 'column', minWidth: 0, border: 2, borderColor: selected.includes(entry.id) ? 'primary.main' : 'divider', borderRadius: 1.5, overflow: 'hidden', '& img': { height: 140, objectFit: 'contain' } }}>
                 {source === 'session'
-                  ? <Box component="img" src={entry.src} alt={entry.prompt || ''} sx={{ display: 'block', width: '100%', bgcolor: 'action.hover' }} />
+                  ? <HistoryImage item={entry} alt={entry.prompt || ''} sx={{ display: 'block', width: '100%', bgcolor: 'action.hover' }} />
                   : <Box component="img" src={entry.thumbnail_url} alt={entry.title || entry.filename} loading="lazy" sx={{ display: 'block', width: '100%', bgcolor: 'action.hover' }} />}
                 <Typography variant="caption" noWrap sx={{ p: 0.5, width: '100%' }}>{entry.title || entry.filename || entry.prompt || `${text.generatedImage} ${index + 1}`}</Typography>
                 <Checkbox component="span" checked={selected.includes(entry.id)} slotProps={{ input: { tabIndex: -1, 'aria-hidden': true, readOnly: true } }} disableRipple sx={{ position: 'absolute', right: 0, top: 0, pointerEvents: 'none' }} />

@@ -1,9 +1,10 @@
-import React, { createContext, useCallback, useContext, useEffect, useRef, useState } from 'react';
+import React, { createContext, useCallback, useContext, useEffect, useMemo, useRef, useState } from 'react';
 import { applyAutomaticWatermark } from '../ImageProcessing/quickImageAdjustments';
 import useImageGeneration from './useImageGeneration';
 import { Alert, Snackbar } from '@mui/material';
 import { useI18n } from '@/i18n/I18nProvider';
 import { restoreImageHistory, writeImageHistory } from './localImageHistory';
+import { useCommittedHistory, useStoredHistoryImage } from './HistoryImage';
 import { revokeObjectUrl } from '@/utils/mediaAssets';
 
 const GenerationContext = createContext();
@@ -18,7 +19,7 @@ const revokeGeneratedItemUrls = (item) => {
   ].filter(Boolean)).forEach(revokeObjectUrl);
 };
 
-export const GenerationProvider = ({ children, demoImages = null, owner, directory = '' }) => {
+export const GenerationProvider = ({ children, demoImages = null, owner, directory = '', active = true }) => {
   const {
     isGenerating,
     generationStatus,
@@ -28,33 +29,50 @@ export const GenerationProvider = ({ children, demoImages = null, owner, directo
     startBatchGeneration,
     cancelBatchGeneration,
   } = useImageGeneration(applyAutomaticWatermark);
-  const [generatedItems, setGeneratedItems] = useState(demoImages ?? []);
-  const [currentItem, setCurrentItem] = useState(demoImages?.[0] ?? null);
-  const [selectedByGeneration, setSelectedByGeneration] = useState(false);
+  const [history, setHistory] = useState(() => ({
+    items: demoImages ?? [], selectedId: demoImages?.[0]?.id ?? null, selectedByGeneration: false,
+  }));
+  const { items: generatedItems, selectedId, selectedByGeneration } = history;
+  const independent = useMemo(() => generatedItems.filter(item => !item.comicProjectId), [generatedItems]);
+  const selected = useMemo(() => independent.find(item => item.id === selectedId), [independent, selectedId]);
+  const media = useStoredHistoryImage(active && !selected?.src ? selected?.readHistoryBlob : null);
+  const currentItem = useMemo(() => selected?.readHistoryBlob && !selected.src
+    ? (media?.url ? { ...selected, src: media.url, originalSrc: media.url, downloadSrc: media.url, cachedBlob: media.blob } : null)
+    : selected ?? null, [selected, media]);
+  const onStored = useCommittedHistory(setHistory);
   const generatedItemsRef = useRef([]);
   const writes = useRef(Promise.resolve());
   const removed = useRef(new Set());
   const [historyError, setHistoryError] = useState(false);
   const { locale } = useI18n();
+  useEffect(() => { if (media?.error) setHistoryError(true); }, [media]);
   useEffect(() => {
     if (!owner) return;
     let active = true;
     restoreImageHistory(owner, directory).then(items => {
-      if (!active) { items.forEach(revokeGeneratedItemUrls); return; }
-      const restored = items.filter(item => !removed.current.has(item.id));
-      setGeneratedItems(previous => [...restored.filter(row => !previous.some(item => item.id === row.id)), ...previous]);
+      if (!active) return;
       const selection = sessionStorage.getItem('nai-local-selected-image');
-      setCurrentItem(previous => previous || restored.find(item => !item.comicProjectId && item.id === selection) || restored.findLast(item => !item.comicProjectId) || null);
+      setHistory(previous => {
+        const existing = new Set(previous.items.map(item => item.id));
+        const restored = items.filter(item => !removed.current.has(item.id) && !existing.has(item.id));
+        const selected = restored.find(item => !item.comicProjectId && item.id === selection) || restored.findLast(item => !item.comicProjectId);
+        return { ...previous, items: [...restored, ...previous.items], selectedId: previous.selectedId ?? selected?.id ?? null };
+      });
     }).catch(() => { if (active) setHistoryError(true); });
     return () => { active = false; };
   }, [owner, directory]);
   const persist = useCallback((item, remove = false) => {
     if (!owner || item.type !== 'image') return;
     writes.current = writes.current.then(() => writeImageHistory(owner, directory, item, remove))
+      .then(readers => { if (readers) onStored(item.id, readers); })
       .catch(() => setHistoryError(true));
-  }, [owner, directory]);
+  }, [owner, directory, onStored]);
 
   useEffect(() => {
+    const retained = new Map(generatedItems.map(item => [item.id, item]));
+    for (const item of generatedItemsRef.current) {
+      if (item.src && !retained.get(item.id)?.src) revokeGeneratedItemUrls(item);
+    }
     generatedItemsRef.current = generatedItems;
   }, [generatedItems]);
 
@@ -62,30 +80,36 @@ export const GenerationProvider = ({ children, demoImages = null, owner, directo
     generatedItemsRef.current.forEach(revokeGeneratedItemUrls);
   }, []);
 
-  const appendGeneratedItem = useCallback((item) => {
-    if (!item) return null;
-    const normalizedItem = {
-      type: 'image',
-      ...item,
-      id: item.id || `image-${Date.now()}-${Math.random()}`,
-    };
-    setGeneratedItems((previous) => [...previous, normalizedItem]);
-    if (!normalizedItem.comicProjectId) {
-      setSelectedByGeneration(normalizedItem.isGenerationResult === true);
-      setCurrentItem(normalizedItem);
+  /** 将一批结果按输入顺序保存，只更新一次历史列表，选中最后一张普通绘图。 */
+  const appendGeneratedItems = useCallback((items) => {
+    const added = [];
+    for (const item of items) {
+      const normalizedItem = {
+        type: 'image',
+        ...item,
+        id: item.id || `${item.type || 'image'}-${Date.now()}-${Math.random()}`,
+      };
+
+      persist(normalizedItem);
+      added.push(normalizedItem);
     }
-    persist(normalizedItem);
-    return normalizedItem;
+    if (!added.length) return added;
+    const selected = added.findLast(item => !item.comicProjectId);
+    setHistory((previous) => ({
+      items: [...previous.items, ...added],
+      selectedId: selected ? selected.id : previous.selectedId,
+      selectedByGeneration: selected ? selected.isGenerationResult === true : previous.selectedByGeneration,
+    }));
+    return added;
   }, [persist]);
+
+  const appendGeneratedItem = useCallback((item) => (
+    item ? appendGeneratedItems([item])[0] ?? null : null
+  ), [appendGeneratedItems]);
 
   const updateGeneratedItem = useCallback((itemId, updates) => {
     if (!itemId || !updates) return;
-    setGeneratedItems((previous) => previous.map((item) => (
-      item.id === itemId ? { ...item, ...updates } : item
-    )));
-    setCurrentItem((previous) => (
-      previous?.id === itemId ? { ...previous, ...updates } : previous
-    ));
+    setHistory(previous => ({ ...previous, items: previous.items.map(item => item.id === itemId ? { ...item, ...updates } : item) }));
   }, []);
 
   const generate = useCallback(async (params, { comicProjectId, acceptedTask, onImageReady } = {}) => {
@@ -118,38 +142,34 @@ export const GenerationProvider = ({ children, demoImages = null, owner, directo
   }, [appendGeneratedItem, resetGeneration, startBatchGeneration]);
 
   const selectItem = useCallback((itemId) => {
-    const selected = generatedItems.find((item) => item.id === itemId);
-    if (selected) {
-      setSelectedByGeneration(false);
-      setCurrentItem(selected);
-      if (owner) sessionStorage.setItem("nai-local-selected-image", itemId);
-    }
-  }, [generatedItems, owner]);
+    setHistory(previous => previous.items.some(item => !item.comicProjectId && item.id === itemId)
+      ? { ...previous, selectedId: itemId, selectedByGeneration: false } : previous);
+    if (owner) sessionStorage.setItem('nai-local-selected-image', itemId);
+  }, [owner]);
 
-  const deleteItem = useCallback((itemId) => {
-    const itemToDelete = generatedItemsRef.current.find(item => item.id === itemId);
-    if (itemToDelete) {
+  const deleteItem = useCallback(itemId => {
+    const item = generatedItemsRef.current.find(entry => entry.id === itemId);
+    if (item) {
       removed.current.add(itemId);
-      persist(itemToDelete, true);
+      persist(item, true);
     }
-    setGeneratedItems((previous) => {
-      const remaining = previous.filter((item) => item.id !== itemId);
-      revokeGeneratedItemUrls(itemToDelete);
-      if (currentItem?.id === itemId) { setSelectedByGeneration(false); setCurrentItem(remaining.findLast(item => !item.comicProjectId) || null); }
-      return remaining;
+    setHistory(previous => {
+      const items = previous.items.filter(item => item.id !== itemId);
+      if (previous.selectedId !== itemId) return { ...previous, items };
+      return { items, selectedId: items.findLast(item => !item.comicProjectId)?.id ?? null, selectedByGeneration: false };
     });
-  }, [currentItem, persist]);
+  }, [persist]);
 
   const contextValue = {
     isGenerating,
     generationStatus,
-    generatedItems: generatedItems.filter(item => !item.comicProjectId),
+    generatedItems: independent,
     allGeneratedItems: generatedItems,
-    currentItem, selectedByGeneration,
+    currentItem, selectedId, selectedByGeneration,
     batchStatus,
     generate,
     generatePreview,
-    appendGeneratedItem,
+    appendGeneratedItem, appendGeneratedItems,
     updateGeneratedItem,
     resetGeneration,
     selectItem,

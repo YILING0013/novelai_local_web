@@ -49,15 +49,10 @@ import {
   Settings as SettingsIcon,
   Warning as WarningIcon,
 } from '@mui/icons-material';
-import AIPaintingPage from '@/components/ai-painting/AIPaintingPage';
+
 import PaintingModeNavigation from '@/components/ai-painting/PaintingModeNavigation';
-import SettingsPage from '@/components/settings/SettingsPage';
-import GalleryWorkspace from '@/components/gallery/GalleryWorkspace';
-import LocalInferencePage from '@/components/local-inference/LocalInferencePage';
 import apiClient from '@/utils/ApiClient';
-import TutorialsPage from '@/components/tutorials/TutorialsPage';
 import { DRAWING_TUTORIALS } from '@/content/tutorials.mjs';
-import DrawingPractice from '@/components/tutorials/DrawingPractice';
 import ReleaseGuide from '@/components/changelog/ReleaseGuide';
 import SchoolOutlinedIcon from '@mui/icons-material/SchoolOutlined';
 import { useI18n } from '@/i18n/I18nProvider';
@@ -71,6 +66,12 @@ import {
 
 import AccountDialog from '@/components/account/AccountDialog';
 
+const DrawingPractice = dynamic(() => import('@/components/tutorials/DrawingPractice'), { ssr: false });
+const TutorialsPage = dynamic(() => import('@/components/tutorials/TutorialsPage'), { ssr: false });
+const LocalInferencePage = dynamic(() => import('@/components/local-inference/LocalInferencePage'), { ssr: false });
+const GalleryWorkspace = dynamic(() => import('@/components/gallery/GalleryWorkspace'), { ssr: false });
+const SettingsPage = dynamic(() => import('@/components/settings/SettingsPage'), { ssr: false });
+const AIPaintingPage = dynamic(() => import('@/components/ai-painting/AIPaintingPage'), { ssr: false });
 const ImageProcessingWorkspace = dynamic(() => import('@/components/ai-painting/ImageProcessing/ImageProcessingWorkspace'), { ssr: false });
 
 const CloseConfirmDialog = ({ open, onClose, onConfirm, pageName }) => {
@@ -445,7 +446,7 @@ export default function MainPage() {
                 {openPages.map((page) => (
                   <Box key={page.id} sx={{ height: '100%', display: page.id === activePage ? 'block' : 'none' }}>
                     {page.id === PAGE_IDS.GALLERY
-                      ? <GalleryWorkspace source={gallerySource} onSourceChange={setRequestedGallerySource} onBusyChange={setGalleryBusy} workContext={workContext} onWorkContextChange={setWorkContext} />
+                      ? <GalleryWorkspace active={page.id === activePage} source={gallerySource} onSourceChange={setRequestedGallerySource} onBusyChange={setGalleryBusy} workContext={workContext} onWorkContextChange={setWorkContext} />
                       : page.id === PAGE_IDS.IMAGE_PROCESSING
                       ? <ImageProcessingWorkspace active={page.id === activePage} generatedItems={generatedItems} getCurrentComicPage={() => comicRef.current?.()}
                           galleryRequest={processingRequest} onGalleryRequestHandled={() => setProcessingRequest(null)} />

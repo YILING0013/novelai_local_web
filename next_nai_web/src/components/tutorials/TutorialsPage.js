@@ -123,6 +123,7 @@ export default function TutorialsPage({ active = true, onStartGuide, restrictedA
   const previous = TUTORIAL_TOPICS[position - 1];
   const next = TUTORIAL_TOPICS[position + 1];
   const { Topic } = loaded;
+  if (!active) return null;
   const nav = <TutorialNav current={current} onSelect={select} folded={folded}
     onFold={(id) => setFolded((old) => ({ ...old, [id]: !old[id] }))} />;
 
@@ -134,7 +135,7 @@ export default function TutorialsPage({ active = true, onStartGuide, restrictedA
       {nav}
     </Box> : <Drawer open={navOpen} onClose={() => setNavOpen(false)} PaperProps={{ sx: { width: 'min(300px, 86vw)' } }}>{nav}</Drawer>}
 
-    <Box ref={contentRef} sx={{ flex: 1, minWidth: 0, overflowY: 'auto' }}>
+    <Box ref={contentRef} onScroll={event => { returnOffset.current = event.currentTarget.scrollTop; }} sx={{ flex: 1, minWidth: 0, overflowY: 'auto' }}>
       <Box component="article" aria-labelledby="tutorial-title" sx={{ width: '100%', maxWidth: 1440, mx: 'auto',
         boxSizing: 'border-box', px: { xs: 2, sm: 4, xl: 6 }, pt: { xs: 1.5, sm: 3 }, pb: 6 }}>
         <Box sx={{ display: 'flex', alignItems: 'center', gap: 0.5, mb: 0.5, minHeight: 32, color: 'text.secondary', fontSize: '0.8125rem' }}>

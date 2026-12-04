@@ -112,7 +112,7 @@ export default function GalleryMetadataFields({ value, onChange, hiddenPaths = [
           onChange={(event) => update(key, typeof item === 'number' ? Number(event.target.value) : event.target.value)} />;
       else return <Box key={key} sx={{ minWidth: 0, p: 1, bgcolor: 'action.hover', borderRadius: 1 }}>
         <Typography variant="caption" color="text.secondary" sx={{ display: 'block', overflowWrap: 'anywhere', mb: 0.25 }}>{label}</Typography>
-        <Typography variant="body2" data-gallery-style-source={path.length === 2 && path[0] === 'characterTabs' && key === 'prompt' ? 'true' : undefined} sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 1.7, userSelect: 'text', maxHeight: 240, overflowY: 'auto' }}>{item === null ? 'null' : typeof item === 'boolean' ? t(item ? 'gallery.enabled' : 'gallery.disabled') : String(item) || t('gallery.emptyValue')}</Typography>
+        <Typography variant="body2" data-gallery-style-source={path.length === 2 && path[0] === 'characterTabs' && key === 'prompt' ? 'true' : undefined} sx={{ whiteSpace: 'pre-wrap', overflowWrap: 'anywhere', lineHeight: 1.7, userSelect: 'text', WebkitUserSelect: 'text' }}>{item === null ? 'null' : typeof item === 'boolean' ? t(item ? 'gallery.enabled' : 'gallery.disabled') : String(item) || t('gallery.emptyValue')}</Typography>
       </Box>;
       if (!canEditStructure) return control;
       const selectedPath = selection?.paths.find((candidate) =>

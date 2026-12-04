@@ -467,6 +467,10 @@ const paintingToolszhCN = {
         }
       },
       "metadata": {
+        doubleTapEdit: '双击某个值可单独编辑',
+        unlockEdit: '解锁编辑',
+        lockEdit: '锁定编辑',
+        copyValue: '复制{name}',
         "model": "生成模型",
         "sourceModel": "原图模型：{name}（请手动选择对应模型）",
         "width": "宽度",

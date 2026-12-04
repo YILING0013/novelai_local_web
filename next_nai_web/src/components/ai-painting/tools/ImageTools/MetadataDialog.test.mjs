@@ -54,11 +54,12 @@ function mount(initialProps, readMetadata = async () => null) {
   runInNewContext(code, { exports, React: hooks, File, Worker: MockWorker, URL: TestURL,
     window: {}, ClipboardItem: class { constructor(items) { this.items = items; } },
     navigator: { clipboard: { write: async ([item]) => copied.push(await item.items['image/png']) } },
-    require: name => name === 'react' ? hooks : ['@mui/material', '@mui/icons-material'].includes(name) ? new Proxy({}, { get: (_, key) => key })
+    require: name => name === 'react' ? hooks : ['@mui/material', '@mui/icons-material'].includes(name) ? new Proxy({}, { get: (_, key) => key === 'useMediaQuery' ? () => false : key })
       : name === '@mui/material/styles' ? { alpha: value => value }
       : name.includes('InlinePromptInput') ? { __esModule: true, default: 'InlinePromptInput' }
       : name === 'file-saver' ? { saveAs: async (...args) => saved.push(args) }
       : name.endsWith('/metadataUtils') ? { extractMetadataFromFile: readMetadata }
+      : name === '@/utils/browserCapabilities.mjs' ? require('../../../../utils/browserCapabilities.mjs')
       : name.includes('/utils/') ? require(name.endsWith('.mjs') ? name : name + '.js')
       : { useI18n: () => ({ t: key => key }) },
   });
@@ -84,6 +85,8 @@ const applyButton = tree => nodes(tree).find(node => node.type === 'Button' && n
 const field = (tree, key) => nodes(tree).find(node => node.props?.['data-metadata-field'] === key);
 const toolsToggle = tree => nodes(tree).find(node => node.type === 'ToggleButton' && node.props.value === 'imageTools');
 const imageButton = (tree, id) => nodes(tree).find(node => node.type === 'Button' && node.props.children === `painting.tools.metadata.${id}`);
+const readText = (tree, key) => nodes(tree).find(node => node.props?.['data-metadata-value'] === key).props.children;
+const toggleEditing = page => nodes(page.render()).find(node => node.type === 'Button' && Object.hasOwn(node.props, 'aria-pressed')).props.onClick();
 const fixture = { width: 1024, height: 1024, steps: 14, guidanceScale: 7, seed: 0, smea: false, promptGuidanceRescale: 0,
   positivePrompt: 'original positive', negativePrompt: 'original negative', characterTabs: [{ prompt: 'character one', uc: 'character negative', position: 'C3' }] };
 
@@ -94,7 +97,8 @@ test('直接展示元数据，提示词和角色在前，生成参数和 Seed �
   assert.equal(nodes(tree).filter(node => node.type === 'Dialog').length, 1);
   assert.doesNotMatch(JSON.stringify(tree), /viewMetadata|backToImageActions/);
   assert.deepEqual(nodes(tree).filter(node => node.props?.['data-metadata-field']).slice(0, 4).map(node => node.props['data-metadata-field']), ['positivePrompt', 'negativePrompt', 'character_0', 'model']);
-  assert.equal(nodes(field(tree, 'positivePrompt')).find(node => node.type === 'InlinePromptInput').props.value, fixture.positivePrompt);
+  assert.equal(readText(tree, 'positivePrompt'), fixture.positivePrompt);
+  assert.equal(nodes(tree).some(node => ['InlinePromptInput', 'TextField', 'Switch', 'Slider'].includes(node.type)), false);
   applyButton(tree).props.onClick();
   assert.deepEqual(Object.keys(result).sort(), ['characterTabs', 'negativePrompt', 'positivePrompt']);
 });
@@ -102,10 +106,13 @@ test('直接展示元数据，提示词和角色在前，生成参数和 Seed �
 test('编辑提示词和角色后导入修改值，原始元数据保持不变', () => {
   let result;
   const page = mount({ metadata: fixture, onApply: data => { result = data; } });
+  toggleEditing(page);
   let tree = page.render();
   nodes(field(tree, 'positivePrompt')).find(node => node.type === 'InlinePromptInput').props.onChange({ target: { value: 'edited positive' } });
   tree = page.render();
   nodes(field(tree, 'character_0')).find(node => node.type === 'InlinePromptInput').props.onChange({ target: { value: 'edited character' } });
+  toggleEditing(page);
+  assert.equal(readText(page.render(), 'positivePrompt'), 'edited positive');
   applyButton(page.render()).props.onClick();
   assert.equal(result.positivePrompt, 'edited positive');
   assert.equal(result.characterTabs[0].prompt, 'edited character');
@@ -118,6 +125,7 @@ test('点击参数卡片取消导入，单独激活并编辑一个数字参数',
   const page = mount({ metadata: fixture, onApply: data => { result = data; } });
   field(page.render(), 'negativePrompt').props.onClick();
   field(page.render(), 'size').props.onClick();
+  toggleEditing(page);
   nodes(field(page.render(), 'size')).find(node => node.type === 'TextField').props.onChange({ target: { value: '1216' } });
   applyButton(page.render()).props.onClick();
   assert.equal(result.width, 1216);
@@ -159,7 +167,7 @@ test('可以将 NovelAI 图片中的多样性和额外设置勾选导入生成�
     prefer_brownian: false, deliberate_euler_ancestral_bug: true };
   for (const [key, enabled] of Object.entries(switches)) {
     const card = field(page.render(), key);
-    assert.equal(nodes(card).find(node => node.type === 'Switch')?.props.checked, enabled, key);
+    assert.equal(readText(card, key), enabled ? 'gallery.enabled' : 'gallery.disabled', key);
     card.props.onClick();
   }
   applyButton(page.render()).props.onClick();
@@ -174,7 +182,7 @@ test('显式关闭可以导入，图片缺少多样性字段时没有该导入�
     Comment: JSON.stringify({ prompt: 'a garden', skip_cfg_above_sigma: null }),
   }) });
   const card = field(page.render(), 'variety');
-  assert.equal(nodes(card).find(node => node.type === 'Switch')?.props.checked, false);
+  assert.equal(readText(card, 'variety'), 'gallery.disabled');
   card.props.onClick();
   applyButton(page.render()).props.onClick();
   assert.equal(result.variety, false);
@@ -190,7 +198,7 @@ test('勾选支持多样性的源模型后才显示对应的导入选项', () =>
   field(page.render(), 'model').props.onClick();
   assert.equal(field(page.render(), 'variety'), undefined);
   field(page.render(), 'model').props.onClick();
-  assert.equal(nodes(field(page.render(), 'variety')).find(node => node.type === 'Switch').props.checked, true);
+  assert.equal(readText(page.render(), 'variety'), 'gallery.enabled');
 });
 
 test('普通图片无元数据时仍能选择用途，只关闭一次并释放预览地址', () => {
@@ -287,6 +295,7 @@ test('只导入选中的角色，并支持把已有提示词编辑为空', () =>
   let result;
   const page = mount({ metadata: { ...fixture, characterTabs: [...fixture.characterTabs, { prompt: 'second' }] }, onApply: data => { result = data; } });
   field(page.render(), 'character_1').props.onClick();
+  toggleEditing(page);
   nodes(field(page.render(), 'positivePrompt')).find(node => node.type === 'InlinePromptInput').props.onChange({ target: { value: '' } });
   applyButton(page.render()).props.onClick();
   assert.equal(result.characterTabs.length, 1);
@@ -298,10 +307,12 @@ test('读取完成后呈现元数据，重新打开时恢复原始内容与默�
   const page = mount({ imageFile: file, metadata: null, reading: true });
   assert.match(JSON.stringify(page.render()), /readingInformation/);
   page.setProps({ metadata: fixture, reading: false });
+  toggleEditing(page);
   nodes(field(page.render(), 'positivePrompt')).find(node => node.type === 'InlinePromptInput').props.onChange({ target: { value: 'edited' } });
   page.setProps({ open: false }); page.render();
   page.setProps({ open: true });
-  assert.equal(nodes(field(page.render(), 'positivePrompt')).find(node => node.type === 'InlinePromptInput').props.value, fixture.positivePrompt);
+  assert.equal(readText(page.render(), 'positivePrompt'), fixture.positivePrompt);
+  assert.equal(nodes(page.render()).some(node => node.type === 'InlinePromptInput'), false);
 });
 
 

@@ -21,7 +21,7 @@ const EMPTY_FILTERS = { model: '', orientation: '', tags: '', negative_tags: '',
  * @param {object} props source 为 references 或 outputs；onSourceChange 切换来源，onBusyChange 让外部导航等当前操作结束。分组不移动原图。
  * @returns {React.ReactElement} 图片浏览、分组、批量操作和详情工作区。
  */
-export default function GalleryWorkspace({ androidLayout = false, source = 'outputs', onSourceChange, onBusyChange, workContext, onWorkContextChange }) {
+export default function GalleryWorkspace({ active = true, androidLayout = false, source = 'outputs', onSourceChange, onBusyChange, workContext, onWorkContextChange }) {
   const { t, locale } = useI18n();
   const theme = useTheme();
   const tablet = useMediaQuery(theme.breakpoints.up('sm'));
@@ -74,12 +74,16 @@ export default function GalleryWorkspace({ androidLayout = false, source = 'outp
   const currentSource = useRef(source);
   currentSource.current = source;
   const sourceLocked = busy || Boolean(detailId || versionTarget || metadataTarget || trashIds || deleteIds || newGroupOpen || collectionDialog || deleteCollection);
+  const keepLoaded = active || sourceLocked;
+  const scrollTop = useRef(0);
+  const refreshOnReturn = useRef(false);
   const sourceTitle = t(source === 'references' ? 'gallery.referencesTitle' : 'gallery.outputsTitle');
 
   useEffect(() => { onBusyChange?.(sourceLocked); }, [onBusyChange, sourceLocked]);
   useEffect(() => () => onBusyChange?.(false), [onBusyChange]);
 
   useEffect(() => {
+    scrollTop.current = 0;
     // 切换来源时清空选中项、筛选和弹窗，保留后端文件与分组。
     setItems([]); setGroups([]); setTotal(0); setLoading(true); setHasMore(false);
     setError(''); setNotice(''); setSelecting(false); setSelected(new Set());
@@ -96,10 +100,14 @@ export default function GalleryWorkspace({ androidLayout = false, source = 'outp
 
   useEffect(() => {
     if (source !== 'outputs') return undefined;
-    const refresh = () => setRevision((value) => value + 1);
+    const refresh = () => {
+      if (keepLoaded) setRevision(value => value + 1);
+      else refreshOnReturn.current = true;
+    };
+    if (keepLoaded && refreshOnReturn.current) { refreshOnReturn.current = false; refresh(); }
     window.addEventListener('novelai:gallery-updated', refresh);
     return () => window.removeEventListener('novelai:gallery-updated', refresh);
-  }, [source]);
+  }, [source, keepLoaded]);
 
   useEffect(() => {
     const version = ++requestVersionRef.current;
@@ -128,6 +136,10 @@ export default function GalleryWorkspace({ androidLayout = false, source = 'outp
     return () => { requestVersionRef.current += 1; };
   }, [source, group, search, trash, revision, t, filters]);
 
+  useEffect(() => {
+    if (keepLoaded && scrollRef.current) scrollRef.current.scrollTop = scrollTop.current;
+  }, [keepLoaded]);
+
   const loadMore = useCallback(async () => {
     if (loading || loadingMoreRef.current || !hasMore) return;
     const version = requestVersionRef.current;
@@ -153,11 +165,11 @@ export default function GalleryWorkspace({ androidLayout = false, source = 'outp
   }, [group, hasMore, items.length, loading, search, source, trash, filters]);
 
   useEffect(() => {
-    if (!hasMore || loading || loadingMore || loadMoreFailed || !moreRef.current) return undefined;
+    if (!keepLoaded || !hasMore || loading || loadingMore || loadMoreFailed || !moreRef.current) return undefined;
     const observer = new IntersectionObserver(([entry]) => { if (entry.isIntersecting) void loadMore(); }, { root: scrollRef.current, rootMargin: '300px' });
     observer.observe(moreRef.current);
     return () => observer.disconnect();
-  }, [hasMore, loadMore, loadMoreFailed, loading, loadingMore]);
+  }, [keepLoaded, hasMore, loadMore, loadMoreFailed, loading, loadingMore]);
 
   const importImages = async (files) => {
     if (!files.length || busy) return;
@@ -307,7 +319,8 @@ export default function GalleryWorkspace({ androidLayout = false, source = 'outp
     } catch { setError(t('gallery.applyFailed')); }
   };
 
-  return <Box ref={scrollRef} sx={{ height: '100%', minHeight: 0, overflowY: 'auto', p: { xs: 1, md: 2 }, position: 'relative' }}
+  if (!keepLoaded) return null;
+  return <Box ref={scrollRef} onScroll={event => { scrollTop.current = event.currentTarget.scrollTop; }} sx={{ height: '100%', minHeight: 0, overflowY: 'auto', p: { xs: 1, md: 2 }, position: 'relative' }}
     onDragEnter={(event) => {
       if (source !== 'references' || trash || !event.dataTransfer.types.includes('Files')) return;
       event.preventDefault(); dragDepthRef.current += 1; setDragging(true);

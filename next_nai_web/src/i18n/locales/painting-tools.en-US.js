@@ -467,6 +467,10 @@ const paintingToolsenUS = {
         }
       },
       "metadata": {
+        doubleTapEdit: 'Double-tap a value to edit it',
+        unlockEdit: 'Unlock editing',
+        lockEdit: 'Lock editing',
+        copyValue: 'Copy {name}',
         "model": "Generation model",
         "sourceModel": "Source model: {name} (select the matching model)",
         "width": "Width",

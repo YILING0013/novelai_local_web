@@ -1,7 +1,7 @@
 // ItemPreview.js
 "use client";
 
-import React, { useContext, useRef, useEffect, useState, useCallback } from 'react';
+import React, { useContext, useRef, useEffect, useLayoutEffect, useState, useCallback } from 'react';
 import {
   Box,
   IconButton,
@@ -37,17 +37,17 @@ import {
 } from '@mui/icons-material';
 import { alpha, useTheme } from '@mui/material/styles';
 import { Sprout } from 'lucide-react';
-import JSZip from 'jszip';
 import { saveAs } from 'file-saver';
 import {
   downloadBlobToFile,
   downloadUrlToFile,
-  fetchUrlAsBlob,
+  readHistoryImage,
 } from '@/utils/mediaAssets';
 import { generateFileName, getImageSettings } from './tools/ImageTools/ImageSaveUtils';
 import PublicDemoContext from './PublicDemoContext';
 import { useI18n } from '@/i18n/I18nProvider';
 import ImagePrivacyCover, { imagePrivacySx } from './ImagePrivacyCover';
+import HistoryImage from './Generation/HistoryImage';
 import PreviewImageSettings from './PreviewImageSettings';
 import PreviewImageExport from './PreviewImageExport';
 import usePreviewImageDrag from './usePreviewImageDrag';
@@ -62,7 +62,7 @@ function HistoryThumbnail({ item, alt, fit, privacyMode, privacyReveal, drag, on
   const { t } = useI18n();
   const imageDrag = privacyMode ? null : drag;
   return <>
-    <Box component="img" data-private-image
+    <HistoryImage item={item} data-private-image
       data-history-image-drag={imageDrag ? (imageDrag.armedMode ? 'ready' : 'idle') : undefined}
       src={item.type === 'video' ? item.coverImage : item.src} alt={alt}
       draggable={Boolean(imageDrag?.armedMode)}
@@ -111,6 +111,53 @@ const getGeneratedItemSeed = (item, metadata) => {
   return '';
 };
 
+// 历史条横向排列，历史窗口每行放多张方图。两处都保留完整滚动距离，只挂载可见区域前后两行。
+function useHistoryWindow(count, columns, tileWidth, selectedIndex, followSelection) {
+  const [viewport, setViewport] = useState(null);
+  const listRef = useRef(null);
+  const [range, setRange] = useState({ start: 0, end: 0, step: 0 });
+  const horizontal = tileWidth > 0;
+  const gap = horizontal ? 8 : 12;
+
+  useLayoutEffect(() => {
+    const list = listRef.current;
+    if (!viewport || !list) return;
+    const update = () => {
+      const size = horizontal ? viewport.clientWidth : viewport.clientHeight;
+      const step = horizontal ? tileWidth + gap : (list.clientWidth + gap) / columns;
+      if (!size || !step) return;
+      const offset = horizontal ? viewport.scrollLeft - list.offsetLeft : viewport.scrollTop - list.offsetTop;
+      const start = Math.min(count, Math.max(0, Math.floor(offset / step) - 2) * columns);
+      const end = Math.min(count, Math.max(0, Math.ceil((offset + size) / step) + 2) * columns);
+      setRange(previous => previous.start === start && previous.end === end && previous.step === step
+        ? previous : { start, end, step });
+    };
+    update();
+    const observer = new ResizeObserver(update);
+    observer.observe(viewport);
+    viewport.addEventListener('scroll', update, { passive: true });
+    return () => {
+      observer.disconnect();
+      viewport.removeEventListener('scroll', update);
+    };
+  }, [viewport, count, columns, tileWidth, horizontal, gap]);
+
+  useLayoutEffect(() => {
+    if (!viewport || !followSelection || selectedIndex < 0 || !range.step) return;
+    const size = horizontal ? viewport.clientWidth : viewport.clientHeight;
+    if (!size) return;
+    const origin = horizontal ? listRef.current.offsetLeft : listRef.current.offsetTop;
+    const start = origin + Math.floor(selectedIndex / columns) * range.step;
+    const end = start + range.step - gap;
+    const offset = horizontal ? viewport.scrollLeft : viewport.scrollTop;
+    if (start >= offset && end <= offset + size) return;
+    if (horizontal) viewport.scrollTo({ left: (start + end - size) / 2, behavior: Math.abs(start - offset) > size ? 'instant' : 'smooth' });
+    else viewport.scrollTop = start < offset ? start : end - size;
+  }, [viewport, followSelection, selectedIndex, columns, range.step, horizontal, gap]);
+
+  return { ...range, viewport, setViewport, listRef };
+}
+
 const ItemPreview = ({
   items,
   currentItemId,
@@ -132,9 +179,7 @@ const ItemPreview = ({
   const publicDemo = useContext(PublicDemoContext);
   const theme = useTheme();
   const isMobile = useMediaQuery(theme.breakpoints.down('md'));
-  const scrollContainerRef = useRef(null);
-  const selectedItemRef = useRef(null);
-  const selectedGalleryItemRef = useRef(null);
+  const narrow = useMediaQuery(theme.breakpoints.down('sm'));
   const closeHistoryRef = useRef(null);
   const [galleryOpen, setGalleryOpen] = useState(false);
   const [historyCollapsed, setHistoryCollapsed] = useState(false);
@@ -143,8 +188,14 @@ const ItemPreview = ({
   const [notice, setNotice] = useState(null);
   const [historyDropActive, setHistoryDropActive] = useState(false);
   const historyPrivacy = previewSettings.privacyMode && previewSettings.privacyScope !== 'display';
-  const currentItem = items.find((item) => item.id === currentItemId) || null;
-  const currentItemMetadata = currentItem?.metadataStatus === 'ready' && currentItem?.metadataSource === currentItem?.src
+  const selectedIndex = items.findIndex((item) => item.id === currentItemId);
+  const currentItem = items[selectedIndex] || null;
+  const tileWidth = narrow ? 56 : 64;
+  const columns = narrow ? 2 : isMobile ? 3 : 4;
+  const strip = useHistoryWindow(items.length, 1, tileWidth, selectedIndex, !historyHidden && previewSettings.historyFollowSelection);
+  const gridAnchor = useRef(-1);
+  const grid = useHistoryWindow(items.length, columns, 0, gridAnchor.current, previewSettings.historyFollowSelection);
+  const currentItemMetadata = currentItem?.metadataStatus === 'ready' && currentItem?.metadataSource === (currentItem?.readHistoryBlob || currentItem?.src)
     ? currentItem.metadata
     : null;
   const currentSeed = getGeneratedItemSeed(currentItem, currentItemMetadata);
@@ -168,18 +219,6 @@ const ItemPreview = ({
       if (!historyDrag.isDragging()) void onImportImages(readDroppedFiles(event.dataTransfer));
     },
   });
-
-  const getItemBlob = useCallback(async (item) => {
-    if (!item) {
-      throw new Error('ITEM_REQUIRED');
-    }
-
-    if (item.cachedBlob) {
-      return item.cachedBlob;
-    }
-
-    return fetchUrlAsBlob(item.downloadSrc || item.originalSrc || item.src);
-  }, []);
 
   const showExportNotice = (message, severity) => setNotice({ message, severity });
   const historyDrag = usePreviewImageDrag({
@@ -212,8 +251,8 @@ const ItemPreview = ({
       fallbackName: item.seed || item.id || Date.now(),
     });
 
-    if (item.cachedBlob) {
-      await downloadBlobToFile(item.cachedBlob, fileName);
+    if (item.cachedBlob || item.readHistoryBlob) {
+      await downloadBlobToFile(await readHistoryImage(item), fileName);
       return;
     }
 
@@ -274,17 +313,18 @@ const ItemPreview = ({
 
   const handleDownloadSingle = useCallback(async (e, item) => {
     e.stopPropagation();
-    void downloadItem(item);
-  }, [downloadItem]);
+    try { await downloadItem(item); } catch { setNotice({ message: t('gallery.errors.missingImage'), severity: 'error' }); }
+  }, [downloadItem, t]);
 
   const handleDownloadAll = useCallback(async () => {
+    const { default: JSZip } = await import('jszip');
     const zip = new JSZip();
     const folder = zip.folder('generated_items');
     const usedNames = new Set();
     const settings = getImageSettings();
 
     for (const [index, item] of items.entries()) {
-      const blob = await getItemBlob(item);
+      const blob = await readHistoryImage(item);
       const baseFileName = generateFileName(item, settings, {
         extension: item.type === 'video' ? 'mp4' : 'png',
         fallbackName: item.seed || item.id || index,
@@ -305,7 +345,7 @@ const ItemPreview = ({
     }
     const content = await zip.generateAsync({ type: 'blob' });
     saveAs(content, 'AI_Generated_Items.zip');
-  }, [getItemBlob, items]);
+  }, [items]);
 
   const handleClearAll = useCallback(() => {
     closeHistoryRef.current?.focus();
@@ -314,46 +354,23 @@ const ItemPreview = ({
 
   // 滚动处理
   const scrollLeft = () => {
-    scrollContainerRef.current?.scrollBy({ left: -(scrollContainerRef.current.clientWidth * 0.75), behavior: 'smooth' });
+    strip.viewport?.scrollBy({ left: -(strip.viewport.clientWidth * 0.75), behavior: 'smooth' });
   };
 
   const scrollRight = () => {
-    scrollContainerRef.current?.scrollBy({ left: scrollContainerRef.current.clientWidth * 0.75, behavior: 'smooth' });
+    strip.viewport?.scrollBy({ left: strip.viewport.clientWidth * 0.75, behavior: 'smooth' });
   };
 
-  const handleWheel = (e) => {
-    if (scrollContainerRef.current) {
-      e.preventDefault();
-      scrollContainerRef.current.scrollBy({ left: e.deltaY > 0 ? 60 : -60, behavior: 'smooth' });
-    }
-  };
-
+  const stripViewport = strip.viewport;
   useEffect(() => {
-    const container = scrollContainerRef.current;
-    if (container) {
-      container.addEventListener('wheel', handleWheel, { passive: false });
-      return () => container.removeEventListener('wheel', handleWheel);
-    }
-  }, [hasHistory]);
-
-  useEffect(() => {
-    if (previewSettings.historyFollowSelection && selectedItemRef.current && scrollContainerRef.current) {
-      const container = scrollContainerRef.current;
-      const el = selectedItemRef.current;
-      const cRect = container.getBoundingClientRect();
-      const sRect = el.getBoundingClientRect();
-      if (sRect.left < cRect.left || sRect.right > cRect.right) {
-        container.scrollBy({
-          left: sRect.left - cRect.left - cRect.width / 2 + sRect.width / 2,
-          behavior: 'smooth',
-        });
-      }
-    }
-  }, [currentItemId, historyHidden, items.length, previewSettings.historyFollowSelection]);
-
-  useEffect(() => {
-    if (galleryOpen && previewSettings.historyFollowSelection) selectedGalleryItemRef.current?.scrollIntoView({ block: 'nearest', inline: 'nearest' });
-  }, [galleryOpen, currentItemId, previewSettings.historyFollowSelection]);
+    if (!stripViewport) return;
+    const handleWheel = (event) => {
+      event.preventDefault();
+      stripViewport.scrollBy({ left: event.deltaY > 0 ? 60 : -60, behavior: 'smooth' });
+    };
+    stripViewport.addEventListener('wheel', handleWheel, { passive: false });
+    return () => stripViewport.removeEventListener('wheel', handleWheel);
+  }, [stripViewport]);
 
   const seedControl = currentSeed && (
     <Tooltip title={t('painting.workspace.gallery.seedApplyHelp')} arrow placement="top">
@@ -391,12 +408,13 @@ const ItemPreview = ({
       </Stack>}
       {hasHistory && (
         <Box
-          ref={scrollContainerRef}
+          ref={strip.setViewport}
           sx={{
             height: '100%',
             width: '100%',
             minWidth: 0,
             flex: 1,
+            position: 'relative',
             overflowX: 'auto',
             overflowY: 'hidden',
             '&::-webkit-scrollbar': { height: 6 },
@@ -421,48 +439,51 @@ const ItemPreview = ({
               </IconButton>
             </Box>
 
-            {items.map((item) => (
-              <Paper
-                key={item.id}
-                ref={currentItemId === item.id ? selectedItemRef : null}
-                elevation={0}
-                onClick={(event) => {
-                  if (!event.detail || !historyDrag.wasHeld(item)) onSelectItem(item.id);
-                }}
-                sx={{
-                  position: 'relative',
-                  ...imagePrivacySx,
-                  // 缩略图不随容器高度拉伸，横图、竖图都占用同样的正方形。
-                  height: { xs: 56, sm: 64 },
-                  width: { xs: 56, sm: 64 },
-                  boxSizing: 'border-box',
-                  flexShrink: 0,
-                  borderRadius: 1.5,
-                  overflow: 'hidden',
-                  transition: 'all 0.2s ease',
-                  cursor: 'pointer',
-                  border: currentItemId === item.id
-                    ? `2px solid ${theme.palette.primary.main}`
-                    : `1px solid ${theme.palette.divider}`,
-                  '&:hover': { borderColor: theme.palette.primary.light },
-                }}
-              >
-                <HistoryThumbnail item={item} fit="cover" alt={t('painting.workspace.gallery.previewImageAlt', { id: item.id })}
-                  privacyMode={historyPrivacy} privacyReveal={previewSettings.privacyReveal}
-                  drag={dragForThumbnail(item)} onSelect={() => onSelectItem(item.id)} />
+            <Box ref={strip.listRef} sx={{ position: 'relative', flexShrink: 0, height: '100%' }}
+              style={{ width: items.length * (tileWidth + 8) - 8 }}>
+              {!historyHidden && items.slice(strip.start, strip.end).map((item, index) => (
+                <Paper
+                  key={item.id}
+                  style={{ left: (strip.start + index) * (tileWidth + 8) }}
+                  elevation={0}
+                  onClick={(event) => {
+                    if (!event.detail || !historyDrag.wasHeld(item)) onSelectItem(item.id);
+                  }}
+                  sx={{
+                    position: 'absolute',
+                    ...imagePrivacySx,
+                    // 缩略图不随容器高度拉伸，横图、竖图都占用同样的正方形。
+                    height: { xs: 56, sm: 64 },
+                    width: { xs: 56, sm: 64 },
+                    boxSizing: 'border-box',
+                    flexShrink: 0,
+                    borderRadius: 1.5,
+                    overflow: 'hidden',
+                    transition: 'all 0.2s ease',
+                    cursor: 'pointer',
+                    border: currentItemId === item.id
+                      ? `2px solid ${theme.palette.primary.main}`
+                      : `1px solid ${theme.palette.divider}`,
+                    '&:hover': { borderColor: theme.palette.primary.light },
+                  }}
+                >
+                  <HistoryThumbnail item={item} fit="cover" alt={t('painting.workspace.gallery.previewImageAlt', { id: item.id })}
+                    privacyMode={historyPrivacy} privacyReveal={previewSettings.privacyReveal}
+                    drag={dragForThumbnail(item)} onSelect={() => onSelectItem(item.id)} />
 
-                {item.type === 'video' && (
-                  <Box sx={{
-                    position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
-                    color: 'white', bgcolor: 'rgba(0,0,0,0.5)', borderRadius: '50%',
-                    display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none',
-                  }}>
-                    <PlayIcon fontSize="large" />
-                  </Box>
-                )}
+                  {item.type === 'video' && (
+                    <Box sx={{
+                      position: 'absolute', top: '50%', left: '50%', transform: 'translate(-50%, -50%)',
+                      color: 'white', bgcolor: 'rgba(0,0,0,0.5)', borderRadius: '50%',
+                      display: 'flex', alignItems: 'center', justifyContent: 'center', pointerEvents: 'none',
+                    }}>
+                      <PlayIcon fontSize="large" />
+                    </Box>
+                  )}
 
-              </Paper>
-            ))}
+                </Paper>
+              ))}
+            </Box>
 
             {/* 右导航 */}
             <Box sx={{ position: 'sticky', right: 0, zIndex: 2, display: 'flex', alignItems: 'center', pl: 0.5 }}>
@@ -509,13 +530,13 @@ const ItemPreview = ({
             </Tooltip>
           )}
           <PreviewImageSettings onExerciseAction={onExerciseAction} settings={previewSettings} onChange={onPreviewSettingsChange} presets={quickImagePresets}
-            getCurrentImage={currentItem && currentItem.type !== 'video' ? () => getItemBlob(currentItem) : undefined} />
+            getCurrentImage={currentItem && currentItem.type !== 'video' ? () => readHistoryImage(currentItem) : undefined} />
             <Box sx={{ display: 'flex', alignItems: 'center', flexShrink: 0, pr: 0.5, borderRight: `1px solid ${theme.palette.divider}` }}>
               <Tooltip title={t('gallery.sessionHistory')} arrow>
                 <IconButton
                   size="small"
                   aria-label={t('gallery.sessionHistory')}
-                  data-tour="historyOpen" onClick={() => { setGalleryOpen(true); onExerciseAction?.('historyOpen'); }}
+                  data-tour="historyOpen" onClick={() => { gridAnchor.current = selectedIndex; setGalleryOpen(true); onExerciseAction?.('historyOpen'); }}
                   sx={{ color: 'text.secondary', width: { xs: 36, md: 32 }, height: { xs: 36, md: 32 } }}
                 >
                   <HistoryIcon fontSize="small" />
@@ -620,7 +641,7 @@ const ItemPreview = ({
           </IconButton>
         </DialogTitle>
 
-        <DialogContent dividers sx={{
+        <DialogContent ref={grid.setViewport} dividers sx={{
             p: 2, minHeight: 180, position: 'relative',
             outline: historyDropActive === 'gallery' ? '2px dashed' : undefined, outlineColor: 'primary.main', outlineOffset: '-5px',
             bgcolor: historyDropActive === 'gallery' ? 'action.hover' : undefined,
@@ -629,15 +650,17 @@ const ItemPreview = ({
             <FileUploadOutlined />
             <Typography variant="body2">{t(publicDemo ? 'painting.workspace.gallery.noHistoryImages' : 'painting.workspace.gallery.dropHistoryImages')}</Typography>
           </Stack>}
-          <Box
-            sx={{
+          <Box ref={grid.listRef} style={{
+            paddingTop: Math.floor(grid.start / columns) * grid.step,
+            paddingBottom: (Math.ceil(items.length / columns) - Math.ceil(Math.min(grid.end, items.length) / columns)) * grid.step,
+          }} sx={{
               display: 'grid',
               gridTemplateColumns: { xs: 'repeat(2, minmax(0, 1fr))', sm: 'repeat(3, minmax(0, 1fr))', md: 'repeat(4, minmax(0, 1fr))' },
               gap: '12px',
             }}
           >
-            {items.map((item, index) => {
-              const itemMetadata = item.metadataStatus === 'ready' && item.metadataSource === item.src
+            {grid.viewport && items.slice(grid.start, grid.end).map((item, index) => {
+              const itemMetadata = item.metadataStatus === 'ready' && item.metadataSource === (item.readHistoryBlob || item.src)
                 ? item.metadata
                 : null;
               const itemSeed = getGeneratedItemSeed(item, itemMetadata);
@@ -645,7 +668,6 @@ const ItemPreview = ({
               return (
                 <Box
                   key={item.id}
-                  ref={currentItemId === item.id ? selectedGalleryItemRef : null}
                   aria-current={currentItemId === item.id ? 'true' : undefined}
                   sx={{
                     position: 'relative',
@@ -673,7 +695,7 @@ const ItemPreview = ({
                 >
                 {item.type === 'video' ? (
                   <Box sx={{ position: 'relative', width: '100%', height: '100%', ...imagePrivacySx }}>
-                    <HistoryThumbnail item={item} fit="contain" alt={t('painting.workspace.gallery.galleryItemAlt', { index: index + 1 })}
+                    <HistoryThumbnail item={item} fit="contain" alt={t('painting.workspace.gallery.galleryItemAlt', { index: grid.start + index + 1 })}
                       privacyMode={historyPrivacy} privacyReveal={previewSettings.privacyReveal}
                       onSelect={() => { onSelectItem(item.id); setGalleryOpen(false); }} />
                     <Box sx={{
@@ -685,7 +707,7 @@ const ItemPreview = ({
                     </Box>
                   </Box>
                 ) : (
-                  <HistoryThumbnail item={item} fit={previewSettings.historyImageFit} alt={t('painting.workspace.gallery.galleryItemAlt', { index: index + 1 })}
+                  <HistoryThumbnail item={item} fit={previewSettings.historyImageFit} alt={t('painting.workspace.gallery.galleryItemAlt', { index: grid.start + index + 1 })}
                     privacyMode={historyPrivacy} privacyReveal={previewSettings.privacyReveal}
                     drag={dragForThumbnail(item)} onSelect={() => { onSelectItem(item.id); setGalleryOpen(false); }} />
                 )}
@@ -728,7 +750,7 @@ const ItemPreview = ({
                     </IconButton>
                   </Tooltip>
 
-                  {item.type !== 'video' && itemMetadata && (
+                  {item.type !== 'video' && (itemMetadata || !item.metadataStatus) && (
                     <Button
                       size="small"
                       variant="contained"

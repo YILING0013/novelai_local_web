@@ -169,7 +169,7 @@ export default function Workspace({ onLogin, android = false, appVersion, TitleB
       onExitSuggestionPractice={closeReleaseGuide} onBack={returnFromGuide} backLabel={t('tutorials.returnToTutorial')}
       userId={account ? (account.information?.email || '') : 'local-guest'} accountSnapshot={account} workContext={work} onWorkContextChange={setWork} renderModeTools={modes} desktopEditor={bridge}
       sharedImage={sharedImage} onSharedImageHandled={onSharedImageHandled}/></Box>{drawingTopic && <DrawingPractice key={drawingTopic} topic={drawingTopic} onClose={closeReleaseGuide} />}</>;
-    if(id===ID.GALLERY)return <Gallery androidLayout={android} source={gallerySource} onBusyChange={setGalleryBusy} onSourceChange={source=>setParams({page:ID.GALLERY,source})} workContext={work} onWorkContextChange={setWork}/>;
+    if(id===ID.GALLERY)return <Gallery active={on} androidLayout={android} source={gallerySource} onBusyChange={setGalleryBusy} onSourceChange={source=>setParams({page:ID.GALLERY,source})} workContext={work} onWorkContextChange={setWork}/>;
     if(id===ID.IMAGE_PROCESSING)return <Editor active={on} generatedItems={generated} getCurrentComicPage={()=>comic.current?.()}
       galleryRequest={sharedImageRequest || incoming} onGalleryRequestHandled={sharedImageRequest ? onSharedImageRequestHandled : () => setIncoming(null)}/>;
     if(id===ID.SETTINGS)return <Preferences active={on} pages={nav} onDirtyChange={setDirty} fixedOutputDirectory={android} mobileLayout={android}

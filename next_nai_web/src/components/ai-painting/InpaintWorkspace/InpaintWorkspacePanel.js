@@ -1,5 +1,7 @@
 "use client";
 
+import { readHistoryImage } from '@/utils/mediaAssets';
+import HistoryImage from '../Generation/HistoryImage';
 import { readDroppedFiles } from '../tools/ImageTools/previewImageDragData.mjs';
 
 import React, { forwardRef, useCallback, useEffect, useImperativeHandle, useRef, useState } from 'react';
@@ -525,7 +527,7 @@ const EmptyStateCard = ({ generatedItems, onOpenUpload, onOpenSourcePicker, onQu
                   '&:hover': { transform: 'translateY(-2px)' },
                 }}
               >
-                <Box component="img" src={item.src} alt={t('painting.workspace.inpaint.recentImageAlt', { index: index + 1 })} sx={{ width: '100%', height: 120, display: 'block', objectFit: 'contain' }} />
+                <HistoryImage item={item} alt={t('painting.workspace.inpaint.recentImageAlt', { index: index + 1 })} sx={{ width: '100%', height: 120, display: 'block', objectFit: 'contain' }} />
               </Paper>
             ))}
           </Box>
@@ -1046,13 +1048,13 @@ const InpaintWorkspacePanel = forwardRef(({
   }, [importSourceImage, showNotification, t]);
 
   const importGalleryItem = useCallback(async (item) => {
-    await importSourceImage({
-      src: item.src,
-      cachedBlob: item.cachedBlob,
-      name: `gallery_${item.id}.png`,
-      seed: item.seed ?? '',
-      prompt: item.prompt || '',
-    });
+    const blob = await readHistoryImage(item);
+    const url = URL.createObjectURL(blob);
+    try {
+      await importSourceImage({
+        src: url, cachedBlob: blob, name: 'gallery_' + item.id + '.png', seed: item.seed ?? '', prompt: item.prompt || '',
+      });
+    } finally { URL.revokeObjectURL(url); }
     showNotification?.(t('painting.workspace.inpaint.galleryImageLoaded'), 'success');
   }, [importSourceImage, showNotification, t]);
 

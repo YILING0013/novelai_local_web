@@ -1,9 +1,10 @@
 "use client";
 
 import React, { useEffect, useRef, useState } from 'react';
-import { Alert, Box, Button, Checkbox, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, Stack, Switch, Slider, TextField, MenuItem, ToggleButton, Tooltip, Typography } from '@mui/material';
-import { AutoAwesome, Brush, Close, ContentCopy, DragIndicator, FileDownloadOutlined, ImageOutlined, LockOpenOutlined, PaletteOutlined, PersonOutline, Shuffle, BuildOutlined } from '@mui/icons-material';
+import { Alert, Box, Button, Checkbox, Snackbar, useMediaQuery, Dialog, DialogActions, DialogContent, DialogTitle, FormControlLabel, IconButton, Stack, Switch, Slider, TextField, MenuItem, ToggleButton, Tooltip, Typography } from '@mui/material';
+import { AutoAwesome, Brush, Close, ContentCopy, DragIndicator, FileDownloadOutlined, ImageOutlined, LockOutlined, LockOpenOutlined, PaletteOutlined, PersonOutline, Shuffle, BuildOutlined } from '@mui/icons-material';
 import { saveAs } from 'file-saver';
+import { copyTextToClipboard } from '@/utils/browserCapabilities.mjs';
 import { alpha } from '@mui/material/styles';
 import InlinePromptInput from '../../PromptEditor/InlinePromptInput';
 import { MODEL_OPTIONS, SAMPLER_OPTIONS, NOISE_SCHEDULE_OPTIONS, resolveMetadataModel } from '../../utils/generationOptions';
@@ -35,6 +36,10 @@ const defaultSelection = { positivePrompt: true, negativePrompt: true, character
  */
 export default function MetadataDialog({ open, onClose, metadata, onApply, imageFile = null, imageActions = [], onUseImage, reading = false, params = defaultParams, allowedModels = null, restrictedAccount = false, practiceInstructions, onExerciseAction }) {
   const { t } = useI18n();
+  const touchLayout = useMediaQuery('(max-width: 599.95px), (pointer: coarse)');
+  // 按钮解锁全部字段，手机双击只打开该字段，其他提示词和滑块仍可划过。
+  const [editTarget, setEditTarget] = useState(null);
+  const [copyNotice, setCopyNotice] = useState('');
   const [preview, setPreview] = useState('');
   const [draft, setDraft] = useState(metadata || {});
   const [selected, setSelected] = useState(defaultSelection);
@@ -129,6 +134,11 @@ export default function MetadataDialog({ open, onClose, metadata, onApply, image
     setPreview(url);
     return () => URL.revokeObjectURL(url);
   }, [open, activeFile]);
+
+  useEffect(() => {
+    setEditTarget(null);
+    setCopyNotice('');
+  }, [open, activeFile, currentMetadata]);
 
   const effectiveParams = { ...params, model: selected.model ? draft.model : params.model };
   const options = getImageImportOptions(effectiveParams, restrictedAccount);
@@ -229,6 +239,23 @@ export default function MetadataDialog({ open, onClose, metadata, onApply, image
     onApply(filtered);
   };
 
+  // 锁定时使用普通文本，手指划过长提示词、鼠标滚轮和文本选区都交给浏览器处理。
+  const readValue = (key, label, value, editable = true) => (
+    <Stack direction="row" spacing={0.5} alignItems="flex-start">
+      <Typography variant="body2" data-metadata-value={key}
+        onDoubleClick={touchLayout && editable ? () => setEditTarget(key) : undefined}
+        sx={{ flex: 1, minWidth: 0, py: 0.5, whiteSpace: 'pre-wrap', overflowWrap: 'anywhere',
+          lineHeight: 1.65, userSelect: 'text', WebkitUserSelect: 'text', cursor: 'text', touchAction: 'manipulation' }}>
+        {value === '' ? t('gallery.emptyValue') : value}
+      </Typography>
+      <IconButton size="small" disabled={value === ''} aria-label={t('painting.tools.metadata.copyValue', { name: label })}
+        onClick={async () => {
+          try { await copyTextToClipboard(String(value)); setCopyNotice('gallery.copied'); }
+          catch { setCopyNotice('gallery.copyFailed'); }
+        }}><ContentCopy sx={{ fontSize: 16 }} /></IconButton>
+    </Stack>
+  );
+
   return <Dialog open={open} onClose={onClose} fullWidth maxWidth="md" aria-labelledby="image-import-title"
     PaperProps={{ sx: {
       maxWidth: showMetadata ? 980 : 520, m: { xs: 1.5, sm: 4 }, width: { xs: 'calc(100% - 24px)', sm: 'calc(100% - 64px)' },
@@ -243,12 +270,12 @@ export default function MetadataDialog({ open, onClose, metadata, onApply, image
     </DialogTitle>
       {practiceInstructions}
     <DialogContent dividers sx={{
-      p: { xs: 1.5, sm: 2.5 }, minHeight: 0, overflow: showMetadata ? 'hidden' : 'auto', display: 'grid', gap: { xs: 1.5, sm: 2.5 },
+      p: { xs: 1.5, sm: 2.5 }, minHeight: 0, overflowY: { xs: 'auto', sm: showMetadata ? 'hidden' : 'auto' }, display: { xs: 'flex', sm: 'grid' }, flexDirection: 'column', gap: { xs: 1.5, sm: 2.5 },
       gridTemplateColumns: { xs: 'minmax(0, 1fr)', sm: showMetadata && imageFile ? 'minmax(0, 0.95fr) minmax(0, 1.05fr)' : 'minmax(0, 1fr)' },
       gridTemplateRows: { xs: showMetadata && imageFile ? 'auto minmax(0, 1fr)' : 'auto', sm: showMetadata ? 'minmax(0, 1fr)' : 'auto' },
     }}>
       {preview && activeFile && <Box sx={{
-        minHeight: 0, minWidth: 0, overflowY: 'auto', display: { xs: 'grid', sm: 'flex' }, flexDirection: 'column',
+        minHeight: 0, minWidth: 0, flexShrink: 0, overflowY: { xs: 'visible', sm: 'auto' }, display: { xs: 'grid', sm: 'flex' }, flexDirection: 'column',
         gridTemplateColumns: 'minmax(0, 1fr)', gap: 1.25, alignContent: 'start',
       }}>
         <Box sx={{ minWidth: 0, border: 1, borderColor: 'divider', borderRadius: 2, overflow: 'hidden', bgcolor: 'background.default', flexShrink: 0 }}>
@@ -313,10 +340,13 @@ export default function MetadataDialog({ open, onClose, metadata, onApply, image
           })}
         </Box>}
       </Box>}
-      {showMetadata && <Box data-metadata-scroll sx={{ minHeight: 0, minWidth: 0, overflowY: 'auto', overscrollBehavior: 'contain', pr: 0.75, pb: 0.5, scrollbarGutter: 'stable', '& .MuiCheckbox-root.Mui-checked': { color: theme => alpha(theme.palette.primary.main, 0.65) } }}>
+      {showMetadata && <Box data-metadata-scroll sx={{ minHeight: 0, minWidth: 0, flexShrink: 0, overflowY: { xs: 'visible', sm: 'auto' }, overscrollBehavior: { sm: 'contain' }, pr: { sm: 0.75 }, pb: 0.5, scrollbarGutter: { sm: 'stable' }, '& .MuiCheckbox-root.Mui-checked': { color: theme => alpha(theme.palette.primary.main, 0.65) } }}>
         <Stack spacing={1.5}>
           <Stack direction="row" alignItems="center" justifyContent="space-between" spacing={1}>
-            <Typography variant="subtitle2">{t('painting.tools.metadata.informationToImport')}</Typography>
+            <Box>
+              <Typography variant="subtitle2">{t('painting.tools.metadata.informationToImport')}</Typography>
+              {touchLayout && editTarget !== 'all' && <Typography variant="caption" color="text.secondary">{t('painting.tools.metadata.doubleTapEdit')}</Typography>}
+            </Box>
             {importKeys.length > 0 && <Button size="small" onClick={() => setSelected({
               ...Object.fromEntries(importKeys.map(key => [key, !allSelected])),
               ...Object.fromEntries((draft.characterTabs || []).map((_, index) => [`character_${index}`, !allSelected])),
@@ -328,9 +358,11 @@ export default function MetadataDialog({ open, onClose, metadata, onApply, image
             <FormControlLabel sx={{ m: 0, mb: 0.5 }} label={t(`painting.tools.notebook.${key}`)} onClick={event => event.stopPropagation()}
               control={<Checkbox size="small" disabled={options.medium && key === 'negativePrompt'} checked={Boolean(selected[key]) && !(options.medium && key === 'negativePrompt')} onChange={(_, checked) => toggleParameter(key, checked)} />} />
             <Box onClick={event => event.stopPropagation()}>
-              <InlinePromptInput value={draft[key]} previewEnabled expandToContent minRows={2}
-                placeholder={t(`painting.tools.notebook.${key}`)} inputProps={{ readOnly: options.medium && key === 'negativePrompt' }}
-                onChange={event => { const value = event.target.value; setDraft(current => ({ ...current, [key]: value })); }} />
+              {(editTarget !== 'all' && editTarget !== key) || (options.medium && key === 'negativePrompt')
+                ? readValue(key, t(`painting.tools.notebook.${key}`), draft[key], !(options.medium && key === 'negativePrompt'))
+                : <InlinePromptInput value={draft[key]} previewEnabled expandToContent minRows={2}
+                placeholder={t(`painting.tools.notebook.${key}`)} inputProps={{ autoFocus: editTarget === key }}
+                onChange={event => { const value = event.target.value; setDraft(current => ({ ...current, [key]: value })); }} />}
             </Box>
           </Box>)}
           {draft.characterTabs?.length > 0 && <Box>
@@ -345,11 +377,13 @@ export default function MetadataDialog({ open, onClose, metadata, onApply, image
                   <Stack spacing={1.25}>
                     {['prompt', 'uc'].map(key => <Box key={key} onClick={event => event.stopPropagation()}>
                       <Typography variant="caption" color="text.secondary">{t(key === 'prompt' ? 'painting.tools.metadata.characterDescription' : 'painting.tools.metadata.characterNegative')}</Typography>
-                      <InlinePromptInput value={character[key] || ''} previewEnabled expandToContent minRows={2}
+                      {(editTarget !== 'all' && editTarget !== 'character_' + index + '_' + key) || (options.medium && key === 'uc')
+                        ? readValue('character_' + index + '_' + key, t(key === 'prompt' ? 'painting.tools.metadata.characterDescription' : 'painting.tools.metadata.characterNegative'), character[key] || '', !(options.medium && key === 'uc'))
+                        : <InlinePromptInput value={character[key] || ''} previewEnabled expandToContent minRows={2}
                         placeholder={t(key === 'prompt' ? 'painting.tools.metadata.characterDescription' : 'painting.tools.metadata.characterNegative')}
-                        inputProps={{ readOnly: options.medium && key === 'uc' }} onChange={event => { const value = event.target.value; setDraft(current => ({ ...current,
+                        inputProps={{ autoFocus: editTarget === 'character_' + index + '_' + key }} onChange={event => { const value = event.target.value; setDraft(current => ({ ...current,
                           characterTabs: current.characterTabs.map((item, itemIndex) => itemIndex === index ? { ...item, [key]: value } : item),
-                        })); }} />
+                        })); }} />}
                     </Box>)}
                     <Typography variant="caption" color="text.secondary">
                       {character.position ? (/^[A-E][1-5]$/.test(character.position) ? t(`painting.tools.metadata.positions.${character.position}`) : character.position) : t('painting.tools.metadata.positionNotSet')}
@@ -370,6 +404,10 @@ export default function MetadataDialog({ open, onClose, metadata, onApply, image
                   ? `painting.workspace.parameters.${advancedParameterLabels[key]}`
                   : `painting.tools.metadata.${size ? 'size' : key}`);
                 const fixed = Object.hasOwn(options.fixed, key);
+                const choice = choices?.find(option => option.value === draft[key]);
+                const displayValue = size ? draft.width + ' × ' + draft.height
+                  : choice ? (key === 'noiseSchedule' ? t('painting.workspace.parameters.' + choice.label) : choice.label)
+                  : typeof draft[key] === 'boolean' ? t(draft[key] ? 'gallery.enabled' : 'gallery.disabled') : draft[key];
                 return <Box key={key} data-metadata-field={size ? 'size' : key}
                   onClick={() => toggleParameter(key, !selected[key])}
                   sx={{ display: 'flex', gap: 1, alignItems: 'center', py: 1, pr: 1, border: 1,
@@ -378,22 +416,22 @@ export default function MetadataDialog({ open, onClose, metadata, onApply, image
                     onClick={event => event.stopPropagation()} onChange={(_, checked) => toggleParameter(key, checked)} />
                   <Typography variant="body2" sx={{ flex: 1, minWidth: 0 }}>{label}</Typography>
                   <Box sx={{ width: '58%', minWidth: 0 }} onClick={event => event.stopPropagation()}>
-                    {size ? <Stack direction="row" spacing={1}>
-                      {['width', 'height'].map(dimension => <TextField key={dimension} select size="small" fullWidth value={draft[dimension]}
+                    {editTarget !== 'all' && editTarget !== key ? readValue(key, label, displayValue, !fixed) : size ? <Stack direction="row" spacing={1}>
+                      {['width', 'height'].map(dimension => <TextField autoFocus={editTarget === key && dimension === 'width'} key={dimension} select size="small" fullWidth value={draft[dimension]}
                         label={t(`painting.tools.metadata.${dimension}`)} onChange={event => updateParameter(dimension, Number(event.target.value))}>
                         {[...new Set(options.resolutions.map(resolution => resolution[dimension === 'width' ? 0 : 1]))].sort((a, b) => a - b)
                           .map(value => <MenuItem key={value} value={value}>{value}</MenuItem>)}
                       </TextField>)}
-                    </Stack> : choices ? <TextField select fullWidth size="small" value={draft[key]} disabled={fixed}
+                    </Stack> : choices ? <TextField autoFocus={editTarget === key} select fullWidth size="small" value={draft[key]} disabled={fixed}
                       label={label} onChange={event => updateParameter(key, event.target.value)}>
                       {choices.map(option => <MenuItem key={option.value} value={option.value}>{key === 'noiseSchedule' ? t(`painting.workspace.parameters.${option.label}`) : option.label}</MenuItem>)}
-                    </TextField> : typeof draft[key] === 'boolean' ? <Switch size="small" checked={draft[key]} disabled={fixed}
+                    </TextField> : typeof draft[key] === 'boolean' ? <Switch autoFocus={editTarget === key} size="small" checked={draft[key]} disabled={fixed}
                       inputProps={{ 'aria-label': label }} onChange={(_, checked) => updateParameter(key, checked)} />
-                    : key === 'seed' ? <TextField size="small" fullWidth value={draft[key]} type="number" label={label}
+                    : key === 'seed' ? <TextField autoFocus={editTarget === key} size="small" fullWidth value={draft[key]} type="number" label={label}
                       inputProps={{ min: options.ranges.seed.min, max: options.ranges.seed.max, step: 1 }}
                       onChange={event => updateParameter(key, event.target.value === '' ? '' : Number(event.target.value))} />
                     : <Stack direction="row" spacing={1} alignItems="center">
-                      <Slider size="small" value={draft[key]} {...options.ranges[key]} disabled={fixed} aria-label={label}
+                      <Slider slotProps={{ input: { autoFocus: editTarget === key } }} size="small" value={draft[key]} {...options.ranges[key]} disabled={fixed} aria-label={label}
                         onChange={(_, value) => updateParameter(key, value)} />
                       <Typography variant="caption" sx={{ minWidth: 28, textAlign: 'right' }}>{draft[key]}</Typography>
                     </Stack>}
@@ -409,8 +447,15 @@ export default function MetadataDialog({ open, onClose, metadata, onApply, image
       </Box>}
     </DialogContent>
     <DialogActions sx={{ px: { xs: 2, sm: 2.5 }, py: 1.5, gap: 1, flexShrink: 0 }}>
+      {showMetadata && <Button size="small" color={editTarget === null ? 'inherit' : 'primary'}
+        sx={{ mr: 'auto' }} startIcon={editTarget === null ? <LockOutlined /> : <LockOpenOutlined />}
+        aria-pressed={editTarget !== null} onClick={() => setEditTarget(editTarget === null ? 'all' : null)}>
+        {t(editTarget === null ? 'painting.tools.metadata.unlockEdit' : 'painting.tools.metadata.lockEdit')}
+      </Button>}
       <Button color="inherit" onClick={onClose}>{t('common.cancel')}</Button>
       {showMetadata && onApply && <Button variant="contained" disabled={readingMetadata || !hasSelection} data-tour="metadataApply" onClick={apply}>{t('painting.tools.metadata.importInformation')}</Button>}
     </DialogActions>
+    <Snackbar open={Boolean(copyNotice)} autoHideDuration={1800} onClose={() => setCopyNotice('')}
+      message={copyNotice ? t(copyNotice) : ''} />
   </Dialog>;
 }

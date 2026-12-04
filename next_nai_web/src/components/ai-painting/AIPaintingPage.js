@@ -72,7 +72,6 @@ import { buildGenerationRequest } from './Generation/ImageGenerationService';
 import { normalizeNoteCharacters } from './NoteBook/noteCharacters.mjs';
 import ParameterPanel from './ParameterPanel';
 import InpaintWorkspacePanel from './InpaintWorkspace/InpaintWorkspacePanel';
-import ComicWorkspace from './ComicWorkspace/ComicWorkspace';
 import { GenerationProvider, useGeneration } from './Generation/GenerationContext';
 import BatchGenerationDialog from './tools/BatchGeneration/BatchGenerationDialog';
 import ErrorSummaryDialog from './tools/BatchGeneration/ErrorSummaryDialog';
@@ -80,7 +79,7 @@ import MetadataDialog from './tools/ImageTools/MetadataDialog';
 import { resizeImage } from './tools/ImageTools/ImageResizer';
 import apiClient from '@/utils/ApiClient';
 import { copyTextToClipboard, createClientId } from '@/utils/browserCapabilities.mjs';
-import { createObjectUrlFromBlob, revokeObjectUrl, fetchUrlAsBlob } from '@/utils/mediaAssets';
+import { createObjectUrlFromBlob, revokeObjectUrl, readHistoryImage, fetchUrlAsBlob } from '@/utils/mediaAssets';
 import { extractActiveContent } from './PromptEditor';
 import { applyImageParametersToUI } from './utils/parameterMapping';
 import { extractMetadataFromFile, extractMetadataFromImageSrc } from './utils/metadataUtils';
@@ -109,6 +108,8 @@ import {
   serializePaintingErrorRecords,
 } from './Generation/errorRecords.mjs';
 import { GENERATION_ERROR_MESSAGE_KEYS } from './Generation/errors';
+
+const ComicWorkspace = React.lazy(() => import('./ComicWorkspace/ComicWorkspace'));
 
 const WORKSPACE_ERROR_KEYS = Object.freeze({
   ...GENERATION_ERROR_MESSAGE_KEYS,
@@ -396,12 +397,13 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
     drawerBg: theme.palette.background.paper,
   };
   const {
-    currentItem, selectedByGeneration,
+    currentItem, selectedId, selectedByGeneration,
     generatedItems, allGeneratedItems = generatedItems,
     generate,
     generatePreview,
     selectItem,
     deleteItem,
+    appendGeneratedItems,
     appendGeneratedItem,
     updateGeneratedItem,
     isGenerating,
@@ -418,16 +420,17 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
   const getAllParametersRef = useRef(null);
   const { customMetadata, scrambledMetadata } = previewSettings;
   const getItemPreviewFile = useMemo(() => {
-    const filesByItem = new WeakMap();
+    let lastItem;
+    let lastFiles;
     return (mode, asPng, item) => {
-      let exportFiles = filesByItem.get(item);
-      if (!exportFiles) {
-        exportFiles = new Map();
-        filesByItem.set(item, exportFiles);
+      if (item !== lastItem) {
+        lastItem = item;
+        lastFiles = new Map();
       }
+      const exportFiles = lastFiles;
       const key = mode === 'original' && asPng ? 'original-png' : mode;
       if (!exportFiles.has(key)) {
-        const source = item.cachedBlob || fetchUrlAsBlob(item.downloadSrc || item.originalSrc || item.src);
+        const source = readHistoryImage(item);
         const file = Promise.resolve(source)
           .then((blob) => exportPreviewImage(blob, mode, { customMetadata, scrambledMetadata }, asPng))
           .then((blob) => {
@@ -1300,52 +1303,41 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
     }
   }, [handleParamChange, setNegativePrompt, setPositivePrompt, showNotification, t]);
 
-  const ensureItemMetadata = useCallback(async (item) => {
-    if (!item || !item.src) {
-      return item?.metadata || null;
-    }
-
-    const metadataBoundToCurrentSource = item.metadataSource === item.src;
-
-    if (metadataBoundToCurrentSource && item.metadataStatus === 'ready') {
-      return item.metadata || null;
-    }
-
-    if (metadataBoundToCurrentSource && (item.metadataStatus === 'loading' || item.metadataStatus === 'missing' || item.metadataStatus === 'error')) {
-      return item.metadata || null;
-    }
-
-    updateGeneratedItem(item.id, {
-      metadataStatus: 'loading',
-      metadataSource: item.src,
-    });
-
-    try {
-      const metadata = await extractMetadataFromImageSrc(item.src, `${item.id}.png`);
-      updateGeneratedItem(item.id, {
-        metadata: metadata || null,
-        metadataStatus: metadata ? 'ready' : 'missing',
-        metadataSource: item.src,
-      });
-      return metadata;
-    } catch (error) {
-      console.error('读取图像元数据失败:', createPaintingErrorRecord(error));
-      updateGeneratedItem(item.id, {
-        metadata: null,
-        metadataStatus: 'error',
-        metadataSource: item.src,
-      });
-      return null;
-    }
+  const metadataReads = useRef(new Map());
+  const ensureItemMetadata = useCallback(async item => {
+    const source = item?.readHistoryBlob || item?.src;
+    if (!source || item.type === 'video') return null;
+    if (item.metadataSource === source) return item.metadata || null;
+    if (metadataReads.current.has(source)) return metadataReads.current.get(source);
+    const read = (async () => {
+      try {
+        let metadata;
+        if (item.cachedBlob || item.readHistoryBlob) {
+          const blob = await readHistoryImage(item);
+          metadata = await extractMetadataFromFile(new File([blob], item.filename || (item.id + '.png'), { type: blob.type }));
+        } else {
+          metadata = await extractMetadataFromImageSrc(item.src, item.id + '.png');
+        }
+        updateGeneratedItem(item.id, { metadata, metadataSource: source, metadataStatus: metadata ? 'ready' : 'missing' });
+        return metadata;
+      } catch (error) {
+        console.error('读取图像元数据失败:', createPaintingErrorRecord(error));
+        updateGeneratedItem(item.id, { metadata: null, metadataSource: source, metadataStatus: 'error' });
+        return null;
+      } finally {
+        metadataReads.current.delete(source);
+      }
+    })();
+    metadataReads.current.set(source, read);
+    return read;
   }, [updateGeneratedItem]);
 
   useEffect(() => {
-    generatedItems.forEach((item) => {
-      if (item.src && item.metadataSource !== item.src) {
-        void ensureItemMetadata(item);
-      }
-    });
-  }, [ensureItemMetadata, generatedItems]);
+    if (!active || !currentItem || currentItem.type === 'video') return;
+    // 连续翻页时只解析最终停留的图片，点击复用参数仍可立即读取。
+    const timer = setTimeout(() => void ensureItemMetadata(currentItem), 120);
+    return () => clearTimeout(timer);
+  }, [active, currentItem, ensureItemMetadata]);
 
   useEffect(() => {
     const shouldHandleFileDrag = (event) => Array.from(event.dataTransfer?.types || []).includes('Files');
@@ -1508,17 +1500,23 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
   }, [currentItem, positivePrompt, showNotification, t]);
 
   const importHistoryImages = async (files) => {
-    const results = await Promise.allSettled(files.filter((file) => file.type.startsWith('image/')).map(async (file) => {
-      const bitmap = await createImageBitmap(file);
-      const { width, height } = bitmap;
-      bitmap.close();
-      const src = createObjectUrlFromBlob(file);
-      return { src, width, height, cachedBlob: file, objectUrlToRevoke: src };
-    }));
-    for (const result of results) {
-      if (result.status === 'fulfilled') appendGeneratedItem(result.value);
+    const images = files.filter((file) => file.type.startsWith('image/'));
+    const imported = [];
+    // 大图解码会临时占用整张位图的内存，每次只处理两张，仍按拖入顺序加入历史。
+    for (let start = 0; start < images.length; start += 2) {
+      const results = await Promise.allSettled(images.slice(start, start + 2).map(async (file) => {
+        const bitmap = await createImageBitmap(file);
+        const { width, height } = bitmap;
+        bitmap.close();
+        const src = createObjectUrlFromBlob(file);
+        return { src, width, height, cachedBlob: file, objectUrlToRevoke: src };
+      }));
+      for (const result of results) {
+        if (result.status === 'fulfilled') imported.push(result.value);
+      }
     }
-    if (!results.length || results.some((result) => result.status === 'rejected')) {
+    appendGeneratedItems(imported);
+    if (!images.length || imported.length !== images.length) {
       showNotification(t('painting.workspace.gallery.historyImportFailed'), 'warning');
     }
   };
@@ -2487,7 +2485,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
     selectItem(generatedItems[nextIndex].id);
   }, [currentItem, generatedItems, selectItem]);
 
-  const currentItemMetadata = currentItem?.metadataStatus === 'ready' && currentItem?.metadataSource === currentItem?.src
+  const currentItemMetadata = currentItem?.metadataStatus === 'ready' && currentItem?.metadataSource === (currentItem?.readHistoryBlob || currentItem?.src)
     ? currentItem.metadata
     : null;
   const hasCurrentItemSeed = currentItemMetadata?.seed !== undefined
@@ -2945,26 +2943,28 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
             )}
             {comicWorkspaceVisited && (
               <Box sx={{ display: leftPanelMode === 'comic' ? 'block' : 'none', flex: 1, minHeight: 0, minWidth: 0 }}>
-                <ComicWorkspace characterPlacement={comicCharacterPlacement}
-                  ref={comicWorkspaceRef}
-                  active={active && leftPanelMode === 'comic'}
-                  generatedItems={allGeneratedItems}
-                  onSelectTask={handleComicSelectTask}
-                  androidLayout={androidLayout}
-                  manualEditor={leftPanelMode === 'comic' ? parameterEditor : null}
-                  onEditTask={setComicPanelBounds}
-                  onPanelBoundsChange={setComicPanelBounds}
-                  onParameterToolbarChange={setComicToolbarContainer}
-                  directorImageModels={MODEL_OPTIONS.filter(({ value }) => isNovelAIV5Model(value))}
-                  generatingSequence={comicSequenceRunning}
-                  onStopSequence={stopComicSequence}
-                  onGenerateAll={() => handleGenerate(true)}
-                  onSaveTask={getPaintingSnapshot}
-                  onGenerate={comicGenerationAction.action}
-                  generationAction={comicGenerationAction}
-                  onDirectorBusyChange={(value) => { comicAIFlightRef.current = value; setComicAIBusy(value); }}
-                  isGenerating={comicGenerationBusy || isGenerating}
-                />
+                <React.Suspense fallback={<CircularProgress size={24} />}>
+                  <ComicWorkspace characterPlacement={comicCharacterPlacement}
+                    ref={comicWorkspaceRef}
+                    active={active && leftPanelMode === 'comic'}
+                    generatedItems={allGeneratedItems}
+                    onSelectTask={handleComicSelectTask}
+                    androidLayout={androidLayout}
+                    manualEditor={leftPanelMode === 'comic' ? parameterEditor : null}
+                    onEditTask={setComicPanelBounds}
+                    onPanelBoundsChange={setComicPanelBounds}
+                    onParameterToolbarChange={setComicToolbarContainer}
+                    directorImageModels={MODEL_OPTIONS.filter(({ value }) => isNovelAIV5Model(value))}
+                    generatingSequence={comicSequenceRunning}
+                    onStopSequence={stopComicSequence}
+                    onGenerateAll={() => handleGenerate(true)}
+                    onSaveTask={getPaintingSnapshot}
+                    onGenerate={comicGenerationAction.action}
+                    generationAction={comicGenerationAction}
+                    onDirectorBusyChange={(value) => { comicAIFlightRef.current = value; setComicAIBusy(value); }}
+                    isGenerating={comicGenerationBusy || isGenerating}
+                  />
+                </React.Suspense>
               </Box>
             )}
             <Box
@@ -3018,12 +3018,14 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
                     item={adjustmentSource} panel={adjustmentPanel} privacyMode={displayPrivacy}
                     privacyReveal={previewSettings.privacyReveal} previewSettings={previewSettings}
                     presets={quickImagePresets} onPresetsChange={setQuickImagePresets}
-                    onClose={() => setAdjustmentSource(undefined)} onApply={(blob, width, height) => {
+                    onClose={() => setAdjustmentSource(undefined)} onApply={async (blob, width, height) => {
+                      const galleryParameters = adjustmentSource.readGalleryParameters
+                        ? await adjustmentSource.readGalleryParameters() : adjustmentSource.galleryParameters;
                       const src = createObjectUrlFromBlob(blob);
                       appendGeneratedItem({
                         type: 'image', src, originalSrc: src, downloadSrc: src, cachedBlob: blob, width, height,
                         objectUrlToRevoke: src, seed: adjustmentSource.seed, prompt: adjustmentSource.prompt,
-                        model: adjustmentSource.model, galleryParameters: adjustmentSource.galleryParameters, isComposited: true,
+                        model: adjustmentSource.model, galleryParameters, isComposited: true,
                       });
                       setAdjustmentSource(undefined);
                     }} /> : null}
@@ -3044,9 +3046,9 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
                   border: `1px solid ${alpha(theme.palette.divider, 0.15)}`,
                 }}
               >
-                <ItemPreview
+                {active && <ItemPreview
                   items={generatedItems}
-                  currentItemId={currentItem?.id}
+                  currentItemId={selectedId}
                   onSelectItem={handleSelectPreview}
                   onImportImages={importHistoryImages}
                   onAdjustImage={toggleAdjustment}
@@ -3059,7 +3061,7 @@ const AIPaintingPageContent = ({ userId, accountSnapshot = null, releaseGuideAct
                   onPreviewSettingsChange={(patch) => setPreviewSettings((saved) => ({ ...(saved ?? defaultImagePreviewSettings), ...patch }))}
                   onSeedCopyAndApply={handleSeedCopyAndApply}
                   onUseItemMetadata={handleUseItemMetadata}
-                />
+                />}
               </Paper>
             </Box>
 
@@ -3795,7 +3797,7 @@ const AIPaintingPage = ({ userId, accountSnapshot = null, releaseGuideActive = f
     return () => window.removeEventListener('imageSettingsUpdate', changed);
   }, []);
   return (
-    <GenerationProvider key={JSON.stringify([userId, directory])} owner={userId} directory={directory}>
+    <GenerationProvider key={JSON.stringify([userId, directory])} owner={userId} directory={directory} active={active}>
       <AIPaintingPageContent releaseGuideActive={releaseGuideActive} suggestionPractice={suggestionPractice} promptExerciseTopic={promptExerciseTopic} promptExerciseActive={promptExerciseActive} onExitSuggestionPractice={onExitSuggestionPractice} onBack={onBack} backLabel={backLabel} tutorialTopic={tutorialTopic} userId={userId} accountSnapshot={accountSnapshot} active={active} workContext={workContext} onWorkContextChange={onWorkContextChange} renderModeTools={renderModeTools} desktopEditor={desktopEditor} androidLayout={androidLayout} sharedImage={sharedImage} onSharedImageHandled={onSharedImageHandled} />
     </GenerationProvider>
   );

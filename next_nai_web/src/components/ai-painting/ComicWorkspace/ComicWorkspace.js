@@ -1,13 +1,14 @@
 "use client";
 
 import { createClientId } from '../../../utils/browserCapabilities.mjs';
+import HistoryImage from '../Generation/HistoryImage';
 import { forwardRef, Fragment, useCallback, useEffect, useImperativeHandle, useMemo, useRef, useState } from 'react';
 import { Alert, Box, Button, ButtonBase, Chip, Dialog, DialogActions, DialogContent, DialogTitle, Divider, Drawer, IconButton, ListItemIcon, Menu, MenuItem, Paper, Snackbar, Stack, Tab, Tabs, TextField, ToggleButton, ToggleButtonGroup, Tooltip, Typography, useMediaQuery, useTheme } from '@mui/material';
 import { Add, ArrowBack, ArrowDownward, ArrowForward, ArrowUpward, BrushOutlined, Check, Close, ContentCopy, ContentCut, CropFree, DashboardOutlined, DeleteOutline, DriveFileRenameOutline, Download, Flip, ImageOutlined, LayersOutlined, Menu as MenuIcon, MouseOutlined, PanToolOutlined, PlayArrow, Redo, SaveOutlined, SettingsOutlined, TextFields, Undo, UploadFile, ZoomIn, ChatBubbleOutline, AutoAwesome } from '@mui/icons-material';
 import { Eraser } from 'lucide-react';
 import { saveAs } from 'file-saver';
 import { useI18n } from '@/i18n/I18nProvider';
-import { downloadBlobToFile, fetchUrlAsBlob } from '@/utils/mediaAssets';
+import { downloadBlobToFile, fetchUrlAsBlob, readHistoryImage } from '@/utils/mediaAssets';
 import { sanitizeFileNamePart } from '../tools/ImageTools/ImageSaveUtils';
 import comicClient from '@/utils/ApiClient';
 import { COMIC_LAYOUTS, COMIC_TEMPLATES, applyTemplate, canRestoreComicPageSnapshot, comicContentBounds, convertPanelType, createComicPage, createComicTemplate, createRectanglePanel, fitPanelImage, getComicLayoutSize, isComicPanelInterior, movePanel, movePanelEdge, movePanelVertex, panelBounds, placeComicPanelBadge, resizeComicPage, rotatePanel, sectionBounds, splitPanelAlongPath, transformPanelImage } from './comicDocument.mjs';
@@ -1926,8 +1927,8 @@ const ComicWorkspace = forwardRef(function ComicWorkspace({ generatedItems = [],
       <DialogContent dividers>
         {galleryTab === 1 && gallery?.failed && <Alert severity="error">{c.storageError}</Alert>}
         {galleryTab === 1 && gallery?.loading ? <Typography>{c.loading}</Typography> : <Box sx={{ display: 'grid', gridTemplateColumns: 'repeat(auto-fill,minmax(130px,1fr))', gap: 1 }}>
-          {(galleryTab ? gallery?.entries || [] : generatedItems.filter((item) => item.type !== 'video' && (item.comicProjectId || null) === activeProjectId)).map((item, index) => <ButtonBase key={item.id} disabled={busy} aria-label={`${c.panel} ${index + 1}`} onClick={() => perform(async () => { const blob = galleryTab ? await fetchUrlAsBlob((await comicClient.getGalleryEntry(item.id)).url) : await fetchUrlAsBlob(item.src); await addImage(blob, gallery.target); setGallery(null); }, c.imageError)} sx={{ display: 'block', overflow: 'hidden', borderRadius: 1 }}>
-            <Box component="img" loading="lazy" src={galleryTab ? item.thumbnail_url : item.src} alt={item.prompt || ''} sx={{ width: '100%', height: 140, objectFit: 'cover' }} />
+          {gallery && (galleryTab ? gallery.entries || [] : generatedItems.filter((item) => item.type !== 'video' && (item.comicProjectId || null) === activeProjectId)).map((item, index) => <ButtonBase key={item.id} disabled={busy} aria-label={`${c.panel} ${index + 1}`} onClick={() => perform(async () => { const blob = galleryTab ? await fetchUrlAsBlob((await comicClient.getGalleryEntry(item.id)).url) : await readHistoryImage(item); await addImage(blob, gallery.target); setGallery(null); }, c.imageError)} sx={{ display: 'block', overflow: 'hidden', borderRadius: 1 }}>
+            <Box component={galleryTab ? "img" : HistoryImage} {...(galleryTab ? { loading: "lazy", src: item.thumbnail_url } : { item })} alt={item.prompt || ''} sx={{ width: '100%', height: 140, objectFit: 'cover' }} />
           </ButtonBase>)}
         </Box>}
         {galleryTab === 1 && gallery?.hasMore && <Button disabled={gallery.loading} onClick={() => setGalleryLimit((limit) => limit + 60)}>{c.loadMore}</Button>}

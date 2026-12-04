@@ -1,5 +1,6 @@
 "use client";
 
+import HistoryImage from '../Generation/HistoryImage';
 import React from 'react';
 import {
   Box,
@@ -18,7 +19,7 @@ import { useI18n } from '@/i18n/I18nProvider';
 
 const InpaintSourcePicker = ({ open, items, onClose, onSelect }) => {
   const { t } = useI18n();
-  const imageItems = items.filter((item) => item.type !== 'video');
+  const imageItems = open ? items.filter((item) => item.type !== 'video') : [];
 
   return (
     <Dialog open={open} onClose={onClose} fullWidth maxWidth="md">
@@ -59,9 +60,7 @@ const InpaintSourcePicker = ({ open, items, onClose, onSelect }) => {
                   },
                 }}
               >
-                <Box
-                  component="img"
-                  src={item.src}
+                <HistoryImage item={item}
                   alt={item.prompt || t('painting.workspace.inpaint.galleryImageAlt', { index: index + 1 })}
                   sx={{
                     display: 'block',
